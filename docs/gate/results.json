@@ -1,0 +1,52 @@
+{
+ "batch_size": 16,
+ "profiles": {
+  "belfairs": {
+   "lines": 24,
+   "seconds": 1274.2,
+   "lines_per_second": 0.019,
+   "first_attempt_ok": 12,
+   "flagged": [
+    "Dear Helen,",
+    "SS9 2NA",
+    "Flat 3, 118 London Road",
+    "SS0 7JE",
+    "on Thursday. Please get in touch any time.",
+    "Dear Priya and Sam,",
+    "Mr & Mrs Jones",
+    "4 Chalkwell Avenue",
+    "With best wishes,",
+    "Dear Mr Whitfield,"
+   ],
+   "residual_error_rate": 0.417,
+   "usable_references": 53
+  },
+  "chalkwell": {
+   "lines": 24,
+   "seconds": 843.0,
+   "lines_per_second": 0.028,
+   "first_attempt_ok": 0,
+   "flagged": [
+    "Dear Helen,",
+    "SS9 2NA",
+    "SS0 7JE",
+    "Dear Priya and Sam,",
+    "Mr & Mrs Jones",
+    "4 Chalkwell Avenue",
+    "SS1 2EF",
+    "With best wishes,",
+    "52a Leigh Hill",
+    "SS9 1AP",
+    "Thanks again for your support.",
+    "Dear Mr Whitfield,"
+   ],
+   "residual_error_rate": 0.5,
+   "usable_references": 31
+  }
+ },
+ "gate": {
+  "lines_per_second_min": 0.019,
+  "residual_error_max": 0.5,
+  "pass": false
+ }
+}
