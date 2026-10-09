@@ -47,3 +47,10 @@ def test_address_formatting():
     assert normalise_postcode(" ss92na ") == "SS9 2NA"
     assert format_address(["Mrs Helen Carter,"], ["27 Marine Parade,"], "Leigh-on-Sea.", "ss9 2na") == [
         "Mrs Helen Carter", "27 Marine Parade", "LEIGH-ON-SEA", "SS9 2NA"]
+
+
+def test_chars_per_line_rejects_empty_metrics():
+    import pytest
+    for m in ({}, {"wpc64": 0.0, "body64": 20.0}, {"wpc64": 10.0, "body64": 0.0}):
+        with pytest.raises(ValueError, match="no usable metrics"):
+            chars_per_line(100, 14, m)

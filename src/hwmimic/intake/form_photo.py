@@ -31,6 +31,8 @@ def rectify_form(rgb: np.ndarray) -> np.ndarray:
     if len(src) < 12:
         raise FormNotFound(f"need at least 3 of 4 markers, found {len(src) // 4}")
     H, _ = cv2.findHomography(np.float32(src), np.float32(dst))
+    if H is None:
+        raise FormNotFound("could not compute the form's perspective from the markers found")
     return cv2.warpPerspective(rgb, H, (OUT_W, OUT_H), borderValue=(255, 255, 255))
 
 

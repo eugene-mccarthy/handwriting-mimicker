@@ -29,3 +29,17 @@ def test_form_pdf_renders_markers_and_guides(tmp_path):
     band = img[int(y0 * px) + 2:int(y1 * px) - 2, int(x0 * px) + 5:int(x1 * px) - 5]
     assert (band[..., 2] - band[..., 0] > 20).any()  # light-blue guide present
     assert img[int(10 * px):int(18 * px), int(10 * px):int(18 * px)].min() < 60  # dark marker in top-left
+
+
+def test_consent_text_not_split_mid_word(tmp_path):
+    import re
+
+    from pypdf import PdfReader
+
+    from hwmimic.form.pdf import CONSENT
+    pdf = tmp_path / "f.pdf"
+    make_form_pdf(pdf, "Jane", default_prompts())
+    text = PdfReader(str(pdf)).pages[0].extract_text()
+    words = set(re.findall(r"[A-Za-z']+", text))
+    for w in re.findall(r"[A-Za-z']+", CONSENT):
+        assert w in words, w

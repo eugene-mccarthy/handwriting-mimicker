@@ -62,3 +62,21 @@ def test_markers_detectable_on_unwarped_blank_form(tmp_path):
     page = pdfium.PdfDocument(str(pdf))[0].render(scale=150 / 72).to_pil().convert("RGB")
     rect = rectify_form(np.asarray(page))
     assert rect.shape == (3508, 2480, 3)
+
+
+def test_degenerate_homography_raises(tmp_path, monkeypatch):
+    pdf = tmp_path / "blank.pdf"
+    make_form_pdf(pdf, "Jane", default_prompts())
+    page = pdfium.PdfDocument(str(pdf))[0].render(scale=150 / 72).to_pil().convert("RGB")
+    monkeypatch.setattr(cv2, "findHomography", lambda *a, **k: (None, None))
+    with pytest.raises(FormNotFound):
+        rectify_form(np.asarray(page))
+
+
+def test_too_few_written_rows_creates_nothing(tmp_path):
+    path = tmp_path / "photo.png"
+    Image.fromarray(_filled_photo(tmp_path, rows_written=3)).save(path)
+    root = tmp_path / "profiles"
+    with pytest.raises(ValueError, match="only 3 written rows"):
+        profile_from_form("jane", "Jane", path, default_prompts(), None, root)
+    assert not root.exists() or not any(root.iterdir())

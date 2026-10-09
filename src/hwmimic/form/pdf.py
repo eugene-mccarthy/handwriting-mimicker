@@ -5,7 +5,7 @@ from pathlib import Path
 import cv2
 from PIL import Image
 from reportlab.lib.units import mm
-from reportlab.lib.utils import ImageReader
+from reportlab.lib.utils import ImageReader, simpleSplit
 from reportlab.pdfgen import canvas
 
 from hwmimic.form.layout import (GUIDE_RGB, MARKER_IDS, MARKER_MM, PAGE_H, PAGE_W, ROW_COUNT, band_rect,
@@ -52,7 +52,7 @@ def make_form_pdf(path: Path, candidate_name: str, prompts: list[str]) -> None:
     c.setFillColorRGB(0, 0, 0)
     c.setFont("Helvetica", 8)
     t = c.beginText(25 * mm, _y(262))
-    for chunk in (CONSENT[:110], CONSENT[110:]):
+    for chunk in simpleSplit(CONSENT, "Helvetica", 8, 160 * mm):
         t.textLine(chunk)
     c.drawText(t)
     c.drawString(25 * mm, _y(276), "Signed: ______________________________     Date: ______________")

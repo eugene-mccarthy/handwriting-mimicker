@@ -60,3 +60,16 @@ def test_score_references(tmp_path):
     p = _profile(tmp_path, n=2)
     score_references(p, FakeEngine(bad_refs={"ref 1"}), FakeReader(), phrase="abcdefghij")
     assert p.lines[0].score == 1.0 and p.lines[1].score < 1.0
+
+
+def test_engine_image_count_mismatch_raises(tmp_path):
+    import pytest
+
+    class ShortEngine:
+        def generate(self, ref_image, ref_text, texts, seed):
+            return [np.full((64, 100), 255, np.uint8)]
+
+    p = StyleProfile.create("s", "S", tmp_path)
+    p.add_line("ref", np.full((64, 100), 255, np.uint8))
+    with pytest.raises(RuntimeError, match="returned 1 images for 2 texts"):
+        Generator(ShortEngine(), None).generate_lines(p, [LineRequest("a"), LineRequest("b")], 0)

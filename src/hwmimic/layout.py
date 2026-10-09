@@ -58,8 +58,11 @@ def body_mm(size_pt: float) -> float:
 
 
 def chars_per_line(box_width_mm: float, size_pt: float, metrics: dict) -> int:
-    mm_per_px = body_mm(size_pt) / metrics["body64"]
-    return max(8, int(box_width_mm / (metrics["wpc64"] * mm_per_px)))
+    body, wpc = metrics.get("body64") or 0, metrics.get("wpc64") or 0
+    if body <= 0 or wpc <= 0:
+        raise ValueError("profile has no usable metrics")
+    mm_per_px = body_mm(size_pt) / body
+    return max(8, int(box_width_mm / (wpc * mm_per_px)))
 
 
 def layout_block(lines: list[np.ndarray], box: TextBox, style: Style, seed: int) -> Block:

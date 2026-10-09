@@ -52,6 +52,8 @@ class Generator:
                 ref = rng.choice([r for r in refs if r.id not in used] or refs)
                 s = rng.randrange(2**31)
                 images = self.engine.generate(profile.load_image(ref), ref.text, [requests[i].text for i in idxs], s)
+                if len(images) != len(idxs):
+                    raise RuntimeError(f"engine returned {len(images)} images for {len(idxs)} texts")
                 for i, img in zip(idxs, images):
                     tried[i].add(ref.id)
                     produced[i] = (img, ref.id, s)
