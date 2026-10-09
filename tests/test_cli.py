@@ -2,6 +2,7 @@ import json
 import xml.etree.ElementTree as ET
 
 import numpy as np
+import pytest
 from PIL import Image, ImageDraw, ImageFont
 from typer.testing import CliRunner
 
@@ -123,7 +124,8 @@ def test_profile_from_pdf_validates_counts(tmp_path, monkeypatch):
     c.showPage()
     c.save()
     r = runner.invoke(cli.app, ["profile-from-pdf", "x", "--pdf", str(pdf), "--transcripts", str(tr), "--name", "X",
-                                "--consent-by", "X", "--consent-date", "2026-10-09"])
+                                "--consent-by", "X", "--consent-date", "2026-10-09",
+                                "--consent-evidence", str(tmp_path / "t.json")])
     assert r.exit_code != 0
     assert "1 transcripts given" in r.output and r.exit_code == 1
 
@@ -133,5 +135,136 @@ def test_profile_from_pdf_rejects_bad_exclude(tmp_path, monkeypatch):
     tr = tmp_path / "t.json"
     tr.write_text(json.dumps(["a"]))
     r = runner.invoke(cli.app, ["profile-from-pdf", "x", "--pdf", str(tmp_path / "n.pdf"), "--transcripts", str(tr),
-                                "--name", "X", "--consent-by", "X", "--consent-date", "2026-10-09", "--exclude", "a,b"])
+                                "--name", "X", "--consent-by", "X", "--consent-date", "2026-10-09",
+                                "--consent-evidence", str(tr), "--exclude", "a,b"])
     assert r.exit_code == 2 and "--exclude" in r.output
+
+
+def _flagged_write(tmp_path, monkeypatch, name, extra=()):
+    _profile(tmp_path)
+    _patch(monkeypatch, tmp_path, ["SS 2NA", "SS 2NA", "SS 2NA"])
+    out = tmp_path / name
+    r = runner.invoke(cli.app, ["write", "--profile", "jane", "--text", "SS9 2NA", "--out", str(out),
+                                "--allow-flagged", *extra])
+    return r, out
+
+
+def test_allow_flagged_svg_warns_and_counts(tmp_path, monkeypatch):
+    r, out = _flagged_write(tmp_path, monkeypatch, "o.svg")
+    assert r.exit_code == 0, r.output
+    assert out.exists()
+    assert "flagged: 'SS9 2NA' read back as 'SS 2NA'" in r.output
+    assert "1 flagged" in r.output
+
+
+@pytest.mark.parametrize("name,magic", [("o.pdf", b"%PDF"), ("o.png", b"\x89PNG")])
+def test_write_pdf_and_png_success(tmp_path, monkeypatch, name, magic):
+    _profile(tmp_path)
+    _patch(monkeypatch, tmp_path, ["Dear Helen,"])
+    out = tmp_path / name
+    r = runner.invoke(cli.app, ["write", "--profile", "jane", "--text", "Dear Helen,", "--out", str(out)])
+    assert r.exit_code == 0, r.output
+    assert out.read_bytes().startswith(magic)
+    assert "0 flagged" in r.output
+
+
+def test_write_no_usable_references_is_clean_error(tmp_path, monkeypatch):
+    p = _profile(tmp_path)
+    for s in p.lines:
+        s.excluded = True
+    p.save()
+    _patch(monkeypatch, tmp_path, [])
+    r = runner.invoke(cli.app, ["write", "--profile", "jane", "--text", "x", "--out", str(tmp_path / "o.svg")])
+    assert r.exit_code == 1 and "no usable reference lines" in r.output
+    assert r.exception.__class__ is SystemExit
+
+
+def test_write_profile_without_metrics_is_clean_error(tmp_path, monkeypatch):
+    p = _profile(tmp_path)
+    p.metrics = {"wpc64": 0.0, "body64": 0.0}
+    p.save()
+    _patch(monkeypatch, tmp_path, [])
+    r = runner.invoke(cli.app, ["write", "--profile", "jane", "--text", "x", "--out", str(tmp_path / "o.svg")])
+    assert r.exit_code == 1 and "no usable metrics" in r.output
+
+
+def test_write_validates_box_align_colour(tmp_path, monkeypatch):
+    _profile(tmp_path)
+    _patch(monkeypatch, tmp_path, [])
+    base = ["write", "--profile", "jane", "--text", "x", "--out", str(tmp_path / "o.svg")]
+    for extra, word in ((["--box", "0x40"], "--box"), (["--box", "-5x40"], "--box"),
+                        (["--align", "middle"], "--align"), (["--colour", "red"], "--colour"),
+                        (["--colour", "#12345"], "--colour")):
+        r = runner.invoke(cli.app, base + extra)
+        assert r.exit_code == 2 and word in r.output, extra
+
+
+def test_write_accepts_center_spelling(tmp_path, monkeypatch):
+    _profile(tmp_path)
+    _patch(monkeypatch, tmp_path, ["Dear Helen,"])
+    r = runner.invoke(cli.app, ["write", "--profile", "jane", "--text", "Dear Helen,", "--align", "center",
+                                "--out", str(tmp_path / "o.svg")])
+    assert r.exit_code == 0, r.output
+
+
+def test_score_requires_consent(tmp_path, monkeypatch):
+    p = _profile(tmp_path)
+    p.consent = None
+    p.save()
+    _patch(monkeypatch, tmp_path, [])
+
+    def boom():
+        raise AssertionError("model constructed before consent check")
+
+    monkeypatch.setattr(cli, "make_engine", boom)
+    r = runner.invoke(cli.app, ["score", "jane"])
+    assert r.exit_code == 3
+
+
+def _form_args(tmp_path, image, slug="f", extra=()):
+    ev = tmp_path / "consent.pdf"
+    ev.write_bytes(b"%PDF-signed")
+    return ["profile-from-form", slug, "--image", str(image), "--name", "F", "--consent-by", "F",
+            "--consent-date", "2026-10-09", "--consent-evidence", str(ev), *extra]
+
+
+def test_profile_from_form_bad_inputs_are_clean_errors(tmp_path, monkeypatch):
+    monkeypatch.setenv("HWMIMIC_DATA", str(tmp_path))
+    junk = tmp_path / "junk.png"
+    junk.write_bytes(b"not an image")
+    r = runner.invoke(cli.app, _form_args(tmp_path, junk))
+    assert r.exit_code == 1 and r.exception.__class__ is SystemExit
+    blank = tmp_path / "blank.png"
+    Image.new("RGB", (600, 800), "white").save(blank)
+    r = runner.invoke(cli.app, _form_args(tmp_path, blank))
+    assert r.exit_code == 1 and "markers" in r.output and r.exception.__class__ is SystemExit
+    r = runner.invoke(cli.app, _form_args(tmp_path, tmp_path / "missing.png"))
+    assert r.exit_code == 1
+
+
+def test_profile_from_form_requires_consent_evidence(tmp_path, monkeypatch):
+    monkeypatch.setenv("HWMIMIC_DATA", str(tmp_path))
+    img = tmp_path / "blank.png"
+    Image.new("RGB", (60, 80), "white").save(img)
+    r = runner.invoke(cli.app, ["profile-from-form", "f", "--image", str(img), "--name", "F", "--consent-by", "F",
+                                "--consent-date", "2026-10-09"])
+    assert r.exit_code == 2 and "consent-evidence" in r.output
+    r = runner.invoke(cli.app, ["profile-from-form", "f", "--image", str(img), "--name", "F", "--consent-by", "F",
+                                "--consent-date", "2026-10-09", "--consent-evidence", str(tmp_path / "nope.pdf")])
+    assert r.exit_code == 2
+
+
+def test_profile_from_form_copies_evidence_and_refuses_overwrite(tmp_path, monkeypatch):
+    from test_form_photo import _filled_photo
+    monkeypatch.setenv("HWMIMIC_DATA", str(tmp_path))
+    photo = tmp_path / "photo.png"
+    Image.fromarray(_filled_photo(tmp_path)).save(photo)
+    r = runner.invoke(cli.app, _form_args(tmp_path, photo))
+    assert r.exit_code == 0, r.output
+    p = StyleProfile.load(tmp_path / "profiles" / "f")
+    assert p.consent.evidence == "consent/consent.pdf"
+    assert (p.root / p.consent.evidence).read_bytes() == b"%PDF-signed"
+    r = runner.invoke(cli.app, _form_args(tmp_path, photo))
+    assert r.exit_code == 1 and "already exists" in r.output and r.exception.__class__ is SystemExit
+    r = runner.invoke(cli.app, _form_args(tmp_path, photo, extra=["--force"]))
+    assert r.exit_code == 0, r.output

@@ -1,5 +1,6 @@
 """hwmimic command line."""
 import json
+import re
 from pathlib import Path
 
 import typer
@@ -10,6 +11,7 @@ from hwmimic.engine.generator import Generator, LineRequest, LineResult, score_r
 from hwmimic.export import to_pdf, to_png, to_svg
 from hwmimic.form.layout import default_prompts
 from hwmimic.form.pdf import make_form_pdf
+from hwmimic.intake.form_photo import FormNotFound
 from hwmimic.layout import Block, Style, TextBox, chars_per_line, layout_block, wrap_text
 from hwmimic.profile import Consent, ConsentMissing, StyleProfile
 
@@ -44,6 +46,20 @@ def _load_profile(slug: str) -> StyleProfile:
         raise typer.Exit(1)
 
 
+def _evidence_option():
+    return typer.Option(..., "--consent-evidence", exists=True, dir_okay=False,
+                        help="file (signed form scan, email...) proving consent; copied into the profile")
+
+
+def _force_option():
+    return typer.Option(False, "--force", help="replace an existing profile with the same slug")
+
+
+def _fail(msg: str, code: int = 1):
+    typer.echo(f"error: {msg}", err=True)
+    raise typer.Exit(code)
+
+
 def write_text(profile: StyleProfile, text: str, box: TextBox, style: Style, seed: int, engine, reader,
                allow_flagged: bool = False) -> tuple[Block, list[LineResult]]:
     profile.require_consent()
@@ -65,7 +81,8 @@ def form(name: str = typer.Option(...), out: Path = typer.Option(...), local_wor
 @app.command("profile-from-pdf")
 def profile_from_pdf_cmd(slug: str, pdf: Path = typer.Option(...), transcripts: Path = typer.Option(...),
                          name: str = typer.Option(...), consent_by: str = typer.Option(...),
-                         consent_date: str = typer.Option(...), exclude: str = typer.Option("")):
+                         consent_date: str = typer.Option(...), consent_evidence: Path = _evidence_option(),
+                         exclude: str = typer.Option(""), force: bool = _force_option()):
     """Build a style profile from a scanned letter plus a JSON list of its line texts."""
     texts = json.loads(transcripts.read_text(encoding="utf-8"))
     try:
@@ -73,20 +90,24 @@ def profile_from_pdf_cmd(slug: str, pdf: Path = typer.Option(...), transcripts: 
     except ValueError:
         raise typer.BadParameter("--exclude must be comma-separated line numbers, e.g. 31,32")
     try:
-        p = profile_from_pdf(slug, name, pdf, texts, skip, Consent(consent_by, consent_date, str(pdf)), _profiles_root())
-    except ValueError as e:
-        typer.echo(f"error: {e}", err=True)
-        raise typer.Exit(1)
+        p = profile_from_pdf(slug, name, pdf, texts, skip, Consent(consent_by, consent_date, ""), _profiles_root(),
+                             overwrite=force, evidence_src=consent_evidence)
+    except (ValueError, OSError) as e:
+        _fail(str(e))
     typer.echo(f"profile '{p.slug}': {len(p.lines)} lines")
 
 
 @app.command("profile-from-form")
 def profile_from_form_cmd(slug: str, image: Path = typer.Option(...), name: str = typer.Option(...),
                           consent_by: str = typer.Option(...), consent_date: str = typer.Option(...),
-                          local_words: str = typer.Option(None)):
+                          consent_evidence: Path = _evidence_option(), local_words: str = typer.Option(None),
+                          force: bool = _force_option()):
     """Build a style profile from a photo or scan of the filled-in sample form."""
-    p = profile_from_form(slug, name, image, default_prompts(local_words), Consent(consent_by, consent_date, str(image)),
-                          _profiles_root())
+    try:
+        p = profile_from_form(slug, name, image, default_prompts(local_words), Consent(consent_by, consent_date, ""),
+                              _profiles_root(), overwrite=force, evidence_src=consent_evidence)
+    except (FormNotFound, OSError, ValueError) as e:  # OSError covers PIL.UnidentifiedImageError
+        _fail(str(e))
     typer.echo(f"profile '{p.slug}': {len(p.lines)} lines")
 
 
@@ -94,6 +115,10 @@ def profile_from_form_cmd(slug: str, image: Path = typer.Option(...), name: str 
 def score(slug: str):
     """Score each reference line by how legibly Emuru writes from it."""
     p = _load_profile(slug)
+    try:
+        p.require_consent()
+    except ConsentMissing as e:
+        _fail(str(e), 3)
     score_references(p, make_engine(), make_reader())
     typer.echo(f"usable references: {len(p.usable_references())}/{len(p.lines)}")
 
@@ -107,8 +132,15 @@ def write(profile: str = typer.Option(...), text: str = typer.Option(...), out: 
     """Write TEXT in the profile's handwriting to an SVG, PDF or PNG."""
     try:
         w, h = (float(v) for v in box.lower().split("x"))
+        if w <= 0 or h <= 0:
+            raise ValueError
     except ValueError:
-        raise typer.BadParameter("--box must look like 120x40 (width x height in mm)")
+        raise typer.BadParameter("--box must look like 120x40 (width x height in mm, both above zero)")
+    align = {"center": "centre"}.get(align.lower(), align.lower())
+    if align not in ("left", "centre", "right"):
+        raise typer.BadParameter("--align must be left, centre or right")
+    if not re.fullmatch(r"#[0-9a-fA-F]{6}", colour):
+        raise typer.BadParameter("--colour must look like #1a1a1a")
     suffix = out.suffix.lower()
     if suffix not in (".svg", ".png", ".pdf"):
         raise typer.BadParameter("--out must end in .svg, .png or .pdf")
@@ -128,6 +160,11 @@ def write(profile: str = typer.Option(...), text: str = typer.Option(...), out: 
         for r in e.lines:
             typer.echo(f"flagged: '{r.text}' read back as '{r.recognized}'", err=True)
         raise typer.Exit(2)
+    except ValueError as e:  # no usable reference lines / no usable metrics
+        _fail(str(e))
+    flagged = [r for r in results if r.flagged]
+    for r in flagged:
+        typer.echo(f"flagged: '{r.text}' read back as '{r.recognized}'", err=True)
     if block.overflow:
         typer.echo("warning: text overflows the box; reduce --size or enlarge --box", err=True)
     if suffix == ".svg":
@@ -136,4 +173,4 @@ def write(profile: str = typer.Option(...), text: str = typer.Option(...), out: 
         to_png(block, colour).save(out)
     else:
         to_pdf([(block, 0.0, 0.0)], out, w, h, colour)
-    typer.echo(f"wrote {out} ({len(results)} lines)")
+    typer.echo(f"wrote {out} ({len(results)} lines, {len(flagged)} flagged)")
