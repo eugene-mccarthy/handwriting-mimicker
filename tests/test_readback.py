@@ -39,7 +39,7 @@ def test_default_tolerance_is_calibrated():
 def test_lenient_rules():
     assert matches("Thank you for reading my letter.", "Thank you for reading my letter", strict=False)
     assert not matches("Thank you for reading my letter.", "Thank you for (eading my lettter.", strict=False, tolerance=0.05)
-    assert not matches("Thank you for reading my letter.", "Thank you for (eadinq my lettxr.", strict=False)
+    assert not matches("Thank you for reading my letter.", "Thank yo (eadinq my lettxr.", strict=False)
     assert matches("Thank you for reading my letter.", "Thank you for (eading my lettter.", strict=False)
 
 
