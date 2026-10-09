@@ -1,0 +1,62 @@
+import numpy as np
+
+from hwmimic.engine.generator import Generator, LineRequest, score_references
+from hwmimic.profile import StyleProfile
+
+
+class FakeEngine:
+    """Encodes the target text and reference id into the 'image' so the fake reader can decode it."""
+
+    def __init__(self, bad_refs=()):
+        self.bad_refs, self.calls = set(bad_refs), []
+
+    def generate(self, ref_image, ref_text, texts, seed):
+        self.calls.append((ref_text, list(texts)))
+        out = []
+        for t in texts:
+            text = t[:-1] if ref_text in self.bad_refs else t  # bad refs drop the last character
+            arr = np.frombuffer(text.encode(), np.uint8)
+            out.append(np.pad(arr, (0, 64 - len(arr)))[None, :].repeat(64, 0))
+        return out
+
+
+class FakeReader:
+    def read(self, images):
+        return [bytes(i[0][i[0] > 0]).decode() for i in images]
+
+
+def _profile(tmp_path, n=4):
+    p = StyleProfile.create("t", "T", tmp_path)
+    for k in range(n):
+        p.add_line(f"ref {k}", np.full((40, 100), 255, np.uint8))
+    return p
+
+
+def test_all_ok_first_attempt_and_batched(tmp_path):
+    eng = FakeEngine()
+    res = Generator(eng, FakeReader(), batch_size=16).generate_lines(_profile(tmp_path), [LineRequest(t) for t in ["a b", "c d", "e"]], seed=1)
+    assert all(r.ok and r.attempts == 1 and not r.flagged for r in res)
+    assert len(eng.calls) == 1
+
+
+def test_retry_with_other_reference_then_flag(tmp_path):
+    p = _profile(tmp_path, n=4)
+    eng = FakeEngine(bad_refs={"ref 0", "ref 1", "ref 2", "ref 3"})
+    res = Generator(eng, FakeReader(), max_attempts=3).generate_lines(p, [LineRequest("SS9 2NA")], seed=3)
+    assert res[0].flagged and not res[0].ok and res[0].attempts == 3
+    refs_used = [c[0] for c in eng.calls]
+    assert len(set(refs_used)) == 3
+
+
+def test_deterministic(tmp_path):
+    p = _profile(tmp_path)
+    reqs = [LineRequest(t) for t in ["one", "two", "three"]]
+    a = Generator(FakeEngine(), FakeReader(), batch_size=1).generate_lines(p, reqs, seed=9)
+    b = Generator(FakeEngine(), FakeReader(), batch_size=1).generate_lines(p, reqs, seed=9)
+    assert [(r.reference_id, r.seed) for r in a] == [(r.reference_id, r.seed) for r in b]
+
+
+def test_score_references(tmp_path):
+    p = _profile(tmp_path, n=2)
+    score_references(p, FakeEngine(bad_refs={"ref 1"}), FakeReader(), phrase="abcdefghij")
+    assert p.lines[0].score == 1.0 and p.lines[1].score < 1.0

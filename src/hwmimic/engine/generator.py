@@ -1,0 +1,82 @@
+"""Turn line requests into checked handwriting line images."""
+import random
+from dataclasses import dataclass
+
+import numpy as np
+
+from hwmimic.engine.readback import cer, matches, needs_strict
+from hwmimic.profile import StyleProfile
+
+
+@dataclass
+class LineRequest:
+    text: str
+    strict: bool | None = None
+
+
+@dataclass
+class LineResult:
+    text: str
+    image: np.ndarray
+    reference_id: str
+    seed: int
+    attempts: int
+    recognized: str
+    ok: bool
+    flagged: bool
+
+
+class Generator:
+    def __init__(self, engine, reader, max_attempts: int = 3, tolerance: float = 0.05,
+                 min_reference_score: float = 0.5, batch_size: int = 16):
+        self.engine, self.reader = engine, reader
+        self.max_attempts, self.tolerance = max_attempts, tolerance
+        self.min_reference_score, self.batch_size = min_reference_score, batch_size
+
+    def generate_lines(self, profile: StyleProfile, requests: list[LineRequest], seed: int) -> list[LineResult]:
+        refs = profile.usable_references(self.min_reference_score)
+        if not refs:
+            raise ValueError(f"profile '{profile.slug}' has no usable reference lines")
+        rng = random.Random(seed)
+        tried: list[set[str]] = [set() for _ in requests]
+        results: list[LineResult | None] = [None] * len(requests)
+        pending = list(range(len(requests)))
+        for attempt in range(1, self.max_attempts + 1):
+            if not pending:
+                break
+            rng.shuffle(pending)
+            produced: dict[int, tuple[np.ndarray, str, int]] = {}
+            for g in range(0, len(pending), self.batch_size):
+                idxs = pending[g:g + self.batch_size]
+                used = set().union(*(tried[i] for i in idxs))
+                ref = rng.choice([r for r in refs if r.id not in used] or refs)
+                s = rng.randrange(2**31)
+                images = self.engine.generate(profile.load_image(ref), ref.text, [requests[i].text for i in idxs], s)
+                for i, img in zip(idxs, images):
+                    tried[i].add(ref.id)
+                    produced[i] = (img, ref.id, s)
+            order = sorted(produced)
+            reads = self.reader.read([produced[i][0] for i in order])
+            still = []
+            for i, read in zip(order, reads):
+                req = requests[i]
+                strict = req.strict if req.strict is not None else needs_strict(req.text)
+                ok = matches(req.text, read, strict, self.tolerance)
+                img, ref_id, s = produced[i]
+                results[i] = LineResult(req.text, img, ref_id, s, attempt, read, ok, flagged=False)
+                if not ok:
+                    still.append(i)
+            pending = still
+        for i in pending:
+            results[i].flagged = True
+        return results  # type: ignore[return-value]
+
+
+def score_references(profile: StyleProfile, engine, reader, phrase: str = "Thank you for your support.") -> None:
+    for sample in profile.lines:
+        if sample.excluded:
+            continue
+        (img,) = engine.generate(profile.load_image(sample), sample.text, [phrase], 0)
+        (read,) = reader.read([img])
+        sample.score = max(0.0, 1.0 - cer(phrase.lower(), " ".join(read.split()).lower()))
+    profile.save()
