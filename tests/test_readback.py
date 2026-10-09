@@ -1,0 +1,37 @@
+# tests/test_readback.py
+import numpy as np
+import pytest
+
+from hwmimic.engine.readback import cer, matches, needs_strict
+
+
+def test_cer():
+    assert cer("hello", "hello") == 0
+    assert cer("hello", "helo") == pytest.approx(0.2)
+    assert cer("", "") == 0
+
+
+def test_strict_rules():
+    assert matches("SS9 2NA", "ss92na", strict=True)
+    assert not matches("SS9 2NA", "SS 2NA", strict=True)
+    assert not matches("27 Marine Parade", "2 Marine Parade", strict=True)
+
+
+def test_lenient_rules():
+    assert matches("Thank you for reading my letter.", "Thank you for reading my letter", strict=False)
+    assert not matches("Thank you for reading my letter.", "Thank you for (eading my lettter.", strict=False)
+
+
+def test_needs_strict():
+    assert needs_strict("27 Marine Parade") and not needs_strict("Dear Helen,")
+
+
+@pytest.mark.model
+def test_trocr_reads_clean_print():
+    from PIL import Image, ImageDraw, ImageFont
+
+    from hwmimic.engine.readback import TrOCRReader
+    img = Image.new("L", (600, 80), 255)
+    ImageDraw.Draw(img).text((10, 15), "Dear Helen", fill=0, font=ImageFont.load_default(size=40))
+    (text,) = TrOCRReader().read([np.asarray(img)])
+    assert matches("Dear Helen", text, strict=False, tolerance=0.2)
