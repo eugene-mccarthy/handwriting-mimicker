@@ -174,3 +174,20 @@ def write(profile: str = typer.Option(...), text: str = typer.Option(...), out: 
     else:
         to_pdf([(block, 0.0, 0.0)], out, w, h, colour)
     typer.echo(f"wrote {out} ({len(results)} lines, {len(flagged)} flagged)")
+
+
+@app.command()
+def studio(port: int = typer.Option(8770), no_browser: bool = typer.Option(False, help="don't open a browser tab")):
+    """Start the Handwriting Studio on this computer (http://127.0.0.1:PORT)."""
+    import threading
+    import webbrowser
+
+    import uvicorn
+
+    from hwmimic.web.app import create_app
+
+    url = f"http://127.0.0.1:{port}"
+    if not no_browser:
+        threading.Timer(1.5, lambda: webbrowser.open(url)).start()
+    typer.echo(f"Handwriting Studio running at {url} (Ctrl+C to stop)")
+    uvicorn.run(create_app(), host="127.0.0.1", port=port, log_level="warning")

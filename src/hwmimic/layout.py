@@ -37,6 +37,10 @@ class Block:
     height_mm: float
     overflow: bool
 
+    def content_width(self) -> float:
+        """Right-most extent of the drawn ink, in mm from the box's left edge."""
+        return float(max(p[:, 0].max() for p in self.polygons)) if self.polygons else 0.0
+
 
 def wrap_text(text: str, max_chars: int) -> list[str]:
     out = []

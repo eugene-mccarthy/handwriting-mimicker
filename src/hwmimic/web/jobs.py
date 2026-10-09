@@ -1,0 +1,60 @@
+"""Background jobs for the Studio: one GPU worker, progress polling, results on disk."""
+import threading
+import traceback
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+
+@dataclass
+class Job:
+    id: str
+    kind: str
+    status: str = "queued"  # queued | running | done | failed
+    progress: float = 0.0
+    message: str = ""
+    result: dict = field(default_factory=dict)
+    error: str = ""
+    dir: Path | None = None
+
+    def public(self) -> dict:
+        return {"id": self.id, "kind": self.kind, "status": self.status, "progress": round(self.progress, 3),
+                "message": self.message, "result": self.result, "error": self.error}
+
+
+class JobRunner:
+    """Runs jobs one at a time (the GPU is shared); `inline=True` runs them synchronously (tests)."""
+
+    def __init__(self, root: Path, inline: bool = False):
+        self.root = root
+        self.inline = inline
+        self.jobs: dict[str, Job] = {}
+        self._pool = None if inline else ThreadPoolExecutor(max_workers=1)
+        self._lock = threading.Lock()
+
+    def submit(self, kind: str, fn: Callable[[Job], dict[str, Any]]) -> Job:
+        job = Job(uuid.uuid4().hex[:12], kind)
+        job.dir = self.root / job.id
+        job.dir.mkdir(parents=True, exist_ok=True)
+        with self._lock:
+            self.jobs[job.id] = job
+
+        def run():
+            job.status = "running"
+            try:
+                job.result = fn(job) or {}
+                job.status, job.progress = "done", 1.0
+            except Exception as e:  # surfaced to the UI, never swallowed
+                job.status, job.error = "failed", f"{type(e).__name__}: {e}"
+                traceback.print_exc()
+
+        if self.inline:
+            run()
+        else:
+            self._pool.submit(run)
+        return job
+
+    def get(self, job_id: str) -> Job | None:
+        return self.jobs.get(job_id)

@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Handwriting Studio</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="top">
+  <h1>Handwriting Studio</h1>
+  <nav aria-label="Sections">
+    <button class="tab" data-tab="write" aria-selected="true">Write</button>
+    <button class="tab" data-tab="envelope">Envelope</button>
+    <button class="tab" data-tab="merge">Mail merge</button>
+    <button class="tab" data-tab="people">Candidates</button>
+  </nav>
+  <label class="who">Writing as
+    <select id="profile"></select>
+  </label>
+</header>
+
+<main>
+  <!-- WRITE -->
+  <section class="pane" id="pane-write">
+    <form class="controls" id="write-form">
+      <label>Text
+        <textarea name="text" rows="6" required>Dear Helen,
+Thank you for taking the time to read my letter.</textarea>
+      </label>
+      <fieldset class="pair">
+        <label>Box width (mm)<input name="box_w" type="number" min="10" max="400" value="120"></label>
+        <label>Box height (mm)<input name="box_h" type="number" min="10" max="400" value="40"></label>
+      </fieldset>
+      <div class="live">
+        <label>Size <output data-for="size_pt">14 pt</output><input name="size_pt" type="range" min="8" max="36" step="0.5" value="14"></label>
+        <label>Pen thickness <output data-for="pen">0.50</output><input name="pen" type="range" min="0" max="1" step="0.05" value="0.5"></label>
+        <label>Line spacing <output data-for="spacing">1.6</output><input name="spacing" type="range" min="1" max="3" step="0.1" value="1.6"></label>
+        <fieldset class="pair">
+          <label>Ink<input name="colour" type="color" value="#1f3a8a"></label>
+          <label>Align
+            <select name="align"><option value="left">Left</option><option value="centre">Centre</option><option value="right">Right</option></select>
+          </label>
+        </fieldset>
+        <label class="check"><input name="natural" type="checkbox" checked> Natural tilt and drift</label>
+      </div>
+      <input name="seed" type="hidden" value="0">
+      <div class="actions">
+        <button type="submit" class="primary">Write it</button>
+        <button type="button" class="ghost" id="write-again">New variation</button>
+      </div>
+      <p class="hint">Size, pen, spacing, ink and alignment update the preview instantly. Changing the text or box writes it again.</p>
+    </form>
+    <div class="desk" id="desk-write">
+      <div class="sheet" id="sheet-write"><p class="empty">Type some text and press <b>Write it</b>.</p></div>
+      <div class="result" id="result-write"></div>
+    </div>
+  </section>
+
+  <!-- ENVELOPE -->
+  <section class="pane" id="pane-envelope" hidden>
+    <form class="controls" id="env-form">
+      <label>Name<input name="name" required value="Mrs Helen Carter"></label>
+      <label>Address line 1<input name="a1" required value="27 Marine Parade"></label>
+      <label>Address line 2<input name="a2"></label>
+      <label>Post town<input name="town" required value="Leigh-on-Sea"></label>
+      <label>Postcode<input name="postcode" required value="SS9 2NA"></label>
+      <fieldset class="pair">
+        <label>Envelope
+          <select name="envelope"><option>DL</option><option>C5</option><option>C6</option></select>
+        </label>
+        <label>Size <output data-for="size_pt">16 pt</output><input name="size_pt" type="range" min="10" max="30" step="0.5" value="16"></label>
+      </fieldset>
+      <div class="live">
+        <label>Pen thickness <output data-for="pen">0.50</output><input name="pen" type="range" min="0" max="1" step="0.05" value="0.5"></label>
+        <label>Ink<input name="colour" type="color" value="#1f3a8a"></label>
+        <label class="check"><input name="natural" type="checkbox" checked> Natural tilt and drift</label>
+      </div>
+      <input name="seed" type="hidden" value="0">
+      <div class="actions">
+        <button type="submit" class="primary">Write the address</button>
+        <button type="button" class="ghost" id="env-again">New variation</button>
+      </div>
+      <p class="hint">Post town and postcode are put in capitals, with the postcode on its own last line, as Royal Mail asks.</p>
+    </form>
+    <div class="desk" id="desk-env">
+      <div class="envelope" id="sheet-env"><span class="stamp" aria-hidden="true"></span><p class="empty">Fill in the address and press <b>Write the address</b>.</p></div>
+      <div class="result" id="result-env"></div>
+    </div>
+  </section>
+
+  <!-- MERGE -->
+  <section class="pane" id="pane-merge" hidden>
+    <form class="controls" id="merge-form">
+      <label>Recipients (CSV)<input name="recipients" type="file" accept=".csv,text/csv" required></label>
+      <label>What to produce
+        <select name="mode">
+          <option value="DL">DL envelopes (addresses)</option>
+          <option value="C5">C5 envelopes (addresses)</option>
+          <option value="C6">C6 envelopes (addresses)</option>
+          <option value="letter">Handwritten note in a box</option>
+        </select>
+      </label>
+      <label class="note-only">Note text (use {{column}} for each recipient's details)
+        <textarea name="template" rows="4">Dear {{first_name}},
+Thank you for your support.</textarea>
+      </label>
+      <fieldset class="pair note-only">
+        <label>Box width (mm)<input name="box_w" type="number" min="10" max="400" value="120"></label>
+        <label>Box height (mm)<input name="box_h" type="number" min="10" max="400" value="40"></label>
+      </fieldset>
+      <fieldset class="pair">
+        <label>Size (pt)<input name="size_pt" type="number" min="8" max="36" step="0.5" value="16"></label>
+        <label>Pen thickness<input name="pen" type="number" min="0" max="1" step="0.05" value="0.5"></label>
+      </fieldset>
+      <label>Ink<input name="colour" type="color" value="#1f3a8a"></label>
+      <label class="check"><input name="allow_flagged" type="checkbox"> Include pieces that failed the read-back check</label>
+      <div class="actions"><button type="submit" class="primary">Produce the mailing</button></div>
+      <p class="hint">Envelope CSVs need columns <code>name</code>, <code>address1</code> (optional <code>address2</code>, <code>address3</code>), <code>town</code>, <code>postcode</code>. Output keeps the CSV's order, so presorted files stay in walk order.</p>
+    </form>
+    <div class="desk report" id="desk-merge">
+      <div class="sheet slim" id="merge-status"><p class="empty">Each piece is written fresh, so no two are identical. Expect roughly 5–10 seconds per envelope on this computer.</p></div>
+    </div>
+  </section>
+
+  <!-- PEOPLE -->
+  <section class="pane" id="pane-people" hidden>
+    <div class="controls">
+      <h2>Candidates</h2>
+      <ul id="people-list" class="people"></ul>
+    </div>
+    <div class="desk forms">
+      <form class="sheet slim stack" id="form-download">
+        <h2>1. Print a sample form</h2>
+        <p>The candidate copies twelve short lines (about ten minutes) and signs the consent statement.</p>
+        <label>Candidate's name<input name="name" required></label>
+        <label>Local place names (optional)<input name="local_words" placeholder="Leigh-on-Sea, Chalkwell, Belfairs"></label>
+        <button class="primary" type="submit">Download the form</button>
+      </form>
+      <form class="sheet slim stack" id="form-upload">
+        <h2>2. Add a candidate</h2>
+        <div class="seg" role="radiogroup" aria-label="Source">
+          <label><input type="radio" name="source" value="form" checked> From the filled-in form</label>
+          <label><input type="radio" name="source" value="letter"> From a letter they wrote</label>
+        </div>
+        <fieldset class="pair">
+          <label>Short id<input name="slug" required pattern="[a-z0-9][a-z0-9-]*" placeholder="jane-smith"></label>
+          <label>Full name<input name="name" required></label>
+        </fieldset>
+        <label class="src-form">Photo or scan of the form<input name="image" type="file" accept="image/*"></label>
+        <label class="src-form">Local place names used on the form<input name="local_words"></label>
+        <label class="src-letter" hidden>Scanned letter (PDF)<input name="pdf" type="file" accept="application/pdf"></label>
+        <label class="src-letter" hidden>The letter's text, one handwritten line per row
+          <textarea name="transcript" rows="6"></textarea></label>
+        <label class="src-letter" hidden>Lines to skip (signature, footer), counted from 0<input name="exclude" placeholder="31 32 33"></label>
+        <fieldset class="pair">
+          <label>Consent given by<input name="consent_by" required></label>
+          <label>Date<input name="consent_date" type="date" required></label>
+        </fieldset>
+        <label>Proof of consent (signed form, email…)<input name="evidence" type="file" required></label>
+        <label class="check"><input name="force" type="checkbox"> Replace existing candidate with this id</label>
+        <button class="primary" type="submit">Add candidate</button>
+        <p class="msg" id="upload-msg" role="status"></p>
+      </form>
+    </div>
+  </section>
+</main>
+<script src="/static/app.js"></script>
+</body>
+</html>
