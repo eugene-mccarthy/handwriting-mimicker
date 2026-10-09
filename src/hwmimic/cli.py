@@ -36,6 +36,14 @@ def _profiles_root() -> Path:
     return data_dir() / "profiles"
 
 
+def _load_profile(slug: str) -> StyleProfile:
+    try:
+        return StyleProfile.load(_profiles_root() / slug)
+    except FileNotFoundError:
+        typer.echo(f"error: no profile '{slug}' under {_profiles_root()}", err=True)
+        raise typer.Exit(1)
+
+
 def write_text(profile: StyleProfile, text: str, box: TextBox, style: Style, seed: int, engine, reader,
                allow_flagged: bool = False) -> tuple[Block, list[LineResult]]:
     profile.require_consent()
@@ -60,8 +68,15 @@ def profile_from_pdf_cmd(slug: str, pdf: Path = typer.Option(...), transcripts: 
                          consent_date: str = typer.Option(...), exclude: str = typer.Option("")):
     """Build a style profile from a scanned letter plus a JSON list of its line texts."""
     texts = json.loads(transcripts.read_text(encoding="utf-8"))
-    skip = [int(v) for v in exclude.split(",") if v.strip()]
-    p = profile_from_pdf(slug, name, pdf, texts, skip, Consent(consent_by, consent_date, str(pdf)), _profiles_root())
+    try:
+        skip = [int(v) for v in exclude.split(",") if v.strip()]
+    except ValueError:
+        raise typer.BadParameter("--exclude must be comma-separated line numbers, e.g. 31,32")
+    try:
+        p = profile_from_pdf(slug, name, pdf, texts, skip, Consent(consent_by, consent_date, str(pdf)), _profiles_root())
+    except ValueError as e:
+        typer.echo(f"error: {e}", err=True)
+        raise typer.Exit(1)
     typer.echo(f"profile '{p.slug}': {len(p.lines)} lines")
 
 
@@ -78,7 +93,7 @@ def profile_from_form_cmd(slug: str, image: Path = typer.Option(...), name: str 
 @app.command()
 def score(slug: str):
     """Score each reference line by how legibly Emuru writes from it."""
-    p = StyleProfile.load(_profiles_root() / slug)
+    p = _load_profile(slug)
     score_references(p, make_engine(), make_reader())
     typer.echo(f"usable references: {len(p.usable_references())}/{len(p.lines)}")
 
@@ -90,9 +105,20 @@ def write(profile: str = typer.Option(...), text: str = typer.Option(...), out: 
           seed: int = typer.Option(0), plain: bool = typer.Option(False, help="no natural tilt/drift"),
           allow_flagged: bool = typer.Option(False)):
     """Write TEXT in the profile's handwriting to an SVG, PDF or PNG."""
-    w, h = (float(v) for v in box.lower().split("x"))
+    try:
+        w, h = (float(v) for v in box.lower().split("x"))
+    except ValueError:
+        raise typer.BadParameter("--box must look like 120x40 (width x height in mm)")
+    suffix = out.suffix.lower()
+    if suffix not in (".svg", ".png", ".pdf"):
+        raise typer.BadParameter("--out must end in .svg, .png or .pdf")
     tb, st = TextBox(w, h, align=align), Style(size, spacing, pen, colour, natural=not plain)
-    p = StyleProfile.load(_profiles_root() / profile)
+    p = _load_profile(profile)
+    try:
+        p.require_consent()
+    except ConsentMissing as e:
+        typer.echo(f"error: {e}", err=True)
+        raise typer.Exit(3)
     try:
         block, results = write_text(p, text, tb, st, seed, make_engine(), make_reader(), allow_flagged)
     except ConsentMissing as e:
@@ -104,13 +130,10 @@ def write(profile: str = typer.Option(...), text: str = typer.Option(...), out: 
         raise typer.Exit(2)
     if block.overflow:
         typer.echo("warning: text overflows the box; reduce --size or enlarge --box", err=True)
-    suffix = out.suffix.lower()
     if suffix == ".svg":
         out.write_text(to_svg(block, colour), encoding="utf-8")
     elif suffix == ".png":
         to_png(block, colour).save(out)
-    elif suffix == ".pdf":
-        to_pdf([(block, 0.0, 0.0)], out, w, h, colour)
     else:
-        raise typer.BadParameter("--out must end in .svg, .png or .pdf")
+        to_pdf([(block, 0.0, 0.0)], out, w, h, colour)
     typer.echo(f"wrote {out} ({len(results)} lines)")

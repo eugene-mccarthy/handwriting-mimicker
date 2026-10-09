@@ -76,6 +76,37 @@ def test_write_requires_consent(tmp_path, monkeypatch):
     assert r.exit_code == 3
 
 
+def test_consent_refusal_never_loads_models(tmp_path, monkeypatch):
+    p = _profile(tmp_path)
+    p.consent = None
+    p.save()
+    _patch(monkeypatch, tmp_path, [])
+
+    def boom():
+        raise AssertionError("model constructed before consent check")
+
+    monkeypatch.setattr(cli, "make_engine", boom)
+    monkeypatch.setattr(cli, "make_reader", boom)
+    r = runner.invoke(cli.app, ["write", "--profile", "jane", "--text", "x", "--out", str(tmp_path / "o.png")])
+    assert r.exit_code == 3
+
+
+def test_write_rejects_bad_suffix_and_box(tmp_path, monkeypatch):
+    _profile(tmp_path)
+    _patch(monkeypatch, tmp_path, [])
+    r = runner.invoke(cli.app, ["write", "--profile", "jane", "--text", "x", "--out", str(tmp_path / "o.txt")])
+    assert r.exit_code == 2 and ".svg" in r.output
+    r = runner.invoke(cli.app, ["write", "--profile", "jane", "--text", "x", "--out", str(tmp_path / "o.svg"),
+                                "--box", "wide"])
+    assert r.exit_code == 2 and "--box" in r.output
+
+
+def test_missing_profile_is_clean_error(tmp_path, monkeypatch):
+    _patch(monkeypatch, tmp_path, [])
+    r = runner.invoke(cli.app, ["write", "--profile", "nope", "--text", "x", "--out", str(tmp_path / "o.svg")])
+    assert r.exit_code == 1 and "no profile 'nope'" in r.output and r.exception.__class__ is SystemExit
+
+
 def test_form_command(tmp_path):
     out = tmp_path / "form.pdf"
     r = runner.invoke(cli.app, ["form", "--name", "Jane", "--out", str(out)])
@@ -88,7 +119,19 @@ def test_profile_from_pdf_validates_counts(tmp_path, monkeypatch):
     tr.write_text(json.dumps(["only one line"]))
     pdf = tmp_path / "blank.pdf"
     from reportlab.pdfgen import canvas
-    canvas.Canvas(str(pdf)).save()
+    c = canvas.Canvas(str(pdf))
+    c.showPage()
+    c.save()
     r = runner.invoke(cli.app, ["profile-from-pdf", "x", "--pdf", str(pdf), "--transcripts", str(tr), "--name", "X",
                                 "--consent-by", "X", "--consent-date", "2026-10-09"])
     assert r.exit_code != 0
+    assert "1 transcripts given" in r.output and r.exit_code == 1
+
+
+def test_profile_from_pdf_rejects_bad_exclude(tmp_path, monkeypatch):
+    monkeypatch.setenv("HWMIMIC_DATA", str(tmp_path))
+    tr = tmp_path / "t.json"
+    tr.write_text(json.dumps(["a"]))
+    r = runner.invoke(cli.app, ["profile-from-pdf", "x", "--pdf", str(tmp_path / "n.pdf"), "--transcripts", str(tr),
+                                "--name", "X", "--consent-by", "X", "--consent-date", "2026-10-09", "--exclude", "a,b"])
+    assert r.exit_code == 2 and "--exclude" in r.output
