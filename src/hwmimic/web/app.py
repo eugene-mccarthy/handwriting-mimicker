@@ -24,7 +24,8 @@ from hwmimic.export import to_pdf, to_png, to_svg
 from hwmimic.form.layout import default_prompts
 from hwmimic.form.pdf import make_form_pdf
 from hwmimic.intake.form_photo import FormNotFound
-from hwmimic.layout import Style, TextBox, chars_per_line, format_address, layout_block, wrap_text
+from hwmimic.layout import (Style, TextBox, chars_per_line, format_address, layout_block, line_width_mm,
+                            wrap_text)
 from hwmimic.profile import Consent, ConsentMissing, StyleProfile
 from hwmimic.web.jobs import Job, JobRunner
 
@@ -120,8 +121,7 @@ def write_fitted_many(gen: Generator, profile: StyleProfile, texts: list[str], b
         still = []
         for i in todo:
             mine = [r for r, o in zip(results, owner) if o == i]
-            widest = max((layout_block([r.image], TextBox(1e6, 1e6), style, seed).content_width() for r in mine),
-                         default=0.0)
+            widest = max((line_width_mm(r.image, style) for r in mine), default=0.0)
             out[i] = mine
             if widest > box_w and max_chars[i] > 8 and attempt < 2:
                 max_chars[i] = max(8, int(max_chars[i] * box_w / widest * 0.95))

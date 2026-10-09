@@ -75,7 +75,7 @@ def _frame(gray: np.ndarray) -> np.ndarray:
 
 class TrOCRReader:
     def __init__(self, model_id: str = "microsoft/trocr-base-handwritten", device: str | None = None,
-                 batch_size: int = 8, num_beams: int = 1, fp16: bool = True):
+                 batch_size: int = 32, num_beams: int = 1, fp16: bool = True):
         configure_hf()
         from transformers import TrOCRProcessor, VisionEncoderDecoderModel
 

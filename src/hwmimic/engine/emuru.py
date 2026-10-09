@@ -12,13 +12,14 @@ from PIL import Image
 from torchvision.transforms import functional as TF
 
 from hwmimic.config import configure_hf
+from hwmimic.engine.fast_t5 import FastT5Decoder
 
 EMURU_REPO = "blowing-up-groundhogs/emuru"
 STOP_WINDOW = 10
 
 
 class EmuruEngine:
-    def __init__(self, device: str | None = None, model=None, half: bool = True):
+    def __init__(self, device: str | None = None, model=None, half: bool = True, fast: bool = True):
         configure_hf()
         if model is None:
             from transformers import AutoModel
@@ -26,6 +27,7 @@ class EmuruEngine:
             model = AutoModel.from_pretrained(EMURU_REPO, trust_remote_code=True)
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         self.model = model.to(self.device).eval()
+        self.fast = fast
         # Half precision for the T5 transformer only (the VAE stays in fp32): halves its
         # 3 GB of weights so Emuru + TrOCR fit a 6 GB card without spilling to system RAM.
         self.dtype = torch.float16 if half and self.device.startswith("cuda") else torch.float32
@@ -54,9 +56,13 @@ class EmuruEngine:
         to_vae = lambda logits: m.t5_to_vae(logits).float()  # noqa: E731
         enc = m.T5.encoder(input_ids=ids, attention_mask=attn)
         sos = m.sos.weight.unsqueeze(0).expand(b, 1, -1)
-        out = m.T5(encoder_outputs=enc, attention_mask=attn,
-                   decoder_inputs_embeds=torch.cat([sos, to_t5(zseq)], 1), use_cache=True)
-        past, nxt = out.past_key_values, to_vae(out.logits[:, -1:])
+        prefix = torch.cat([sos, to_t5(zseq)], 1)
+        if self.fast:
+            fast = FastT5Decoder(m.T5, enc.last_hidden_state, attn, prefix.shape[1] + max_new_tokens)
+            nxt = to_vae(fast.forward(prefix, torch.arange(prefix.shape[1], device=dev))[:, -1:])
+        else:
+            out = m.T5(encoder_outputs=enc, attention_mask=attn, decoder_inputs_embeds=prefix, use_cache=True)
+            past, nxt = out.past_key_values, to_vae(out.logits[:, -1:])
         pad = m.padding_token.view(1, -1)
         run = torch.zeros(b, dtype=torch.long, device=dev)
         stops = torch.full((b,), -1, dtype=torch.long, device=dev)
@@ -72,6 +78,9 @@ class EmuruEngine:
                     break
             if i == max_new_tokens - 1:
                 break
+            if self.fast:
+                nxt = to_vae(fast.step(to_t5(nxt), prefix.shape[1] + i))
+                continue
             out = m.T5(encoder_outputs=enc, attention_mask=attn, decoder_inputs_embeds=to_t5(nxt),
                        past_key_values=past, use_cache=True)
             past, nxt = out.past_key_values, to_vae(out.logits[:, -1:])
