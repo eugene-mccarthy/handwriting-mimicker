@@ -56,12 +56,14 @@ def contact_sheet(results, path: Path) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--batch-size", type=int, default=16)
+    ap.add_argument("--reader-batch", type=int, default=8)
+    ap.add_argument("--out", default="results.json", help="results file name under docs/gate")
     ap.add_argument("--lines", type=int, default=len(GATE_LINES))
     args = ap.parse_args()
     out_dir = PROJECT_ROOT / "docs/gate"
     out_dir.mkdir(parents=True, exist_ok=True)
-    engine, reader = EmuruEngine(), TrOCRReader()
-    report = {"batch_size": args.batch_size, "profiles": {}}
+    engine, reader = EmuruEngine(), TrOCRReader(batch_size=args.reader_batch)
+    report = {"batch_size": args.batch_size, "reader_batch": args.reader_batch, "profiles": {}}
     for profile in ensure_profiles():
         if all(s.score is None for s in profile.lines):
             t0 = time.perf_counter()
@@ -79,11 +81,11 @@ def main() -> None:
             "flagged": flagged, "residual_error_rate": round(len(flagged) / len(res), 3),
             "usable_references": len(profile.usable_references()),
         }
-        contact_sheet(res, out_dir / f"{profile.slug}_contact.png")
+        contact_sheet(res, out_dir / f"{profile.slug}_{Path(args.out).stem}_contact.png")
     lps = min(p["lines_per_second"] for p in report["profiles"].values())
     err = max(p["residual_error_rate"] for p in report["profiles"].values())
     report["gate"] = {"lines_per_second_min": lps, "residual_error_max": err, "pass": lps >= 2.0 and err < 0.05}
-    (out_dir / "results.json").write_text(json.dumps(report, indent=1))
+    (out_dir / args.out).write_text(json.dumps(report, indent=1))
     print(json.dumps(report, indent=1))
 
 

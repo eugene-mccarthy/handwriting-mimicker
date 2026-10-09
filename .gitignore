@@ -12,3 +12,4 @@ __pycache__/
 out/
 docs/gate/*.png
 .superpowers/
+docs/gate/*.log

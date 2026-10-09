@@ -1,0 +1,32 @@
+{
+ "belfairs": {
+  "n": 54,
+  "cer_mean": 0.0423,
+  "cer_median": 0.0215,
+  "cer_p90": 0.0625,
+  "cer_p95": 0.1354,
+  "pass_lenient": {
+   "0.05": 0.8333,
+   "0.1": 0.9444,
+   "0.15": 0.9444,
+   "0.2": 0.9444
+  },
+  "digit_lines": 2,
+  "digit_strict_pass": 1
+ },
+ "chalkwell": {
+  "n": 31,
+  "cer_mean": 0.0293,
+  "cer_median": 0.0196,
+  "cer_p90": 0.0638,
+  "cer_p95": 0.0833,
+  "pass_lenient": {
+   "0.05": 0.7419,
+   "0.1": 0.9677,
+   "0.15": 0.9677,
+   "0.2": 1
+  },
+  "digit_lines": 0,
+  "digit_strict_pass": null
+ }
+}

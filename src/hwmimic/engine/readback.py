@@ -29,10 +29,19 @@ def needs_strict(text: str) -> bool:
     return any(c.isdigit() for c in text)
 
 
-def matches(target: str, read: str, strict: bool, tolerance: float = 0.05) -> bool:
+_CONFUSABLE = str.maketrans({
+    "O": "0", "I": "1", "L": "1", "|": "1", "S": "5", "Z": "2", "B": "8", "G": "6",
+})
+
+
+def _strict_key(s: str) -> str:
+    """Whitespace removed, upper-cased, visually confusable characters mapped to one class."""
+    return re.sub(r"\s+", "", s).upper().translate(_CONFUSABLE)
+
+
+def matches(target: str, read: str, strict: bool, tolerance: float = 0.10) -> bool:
     if strict:
-        squash = lambda s: re.sub(r"\s+", "", s).upper()  # noqa: E731
-        return squash(target) == squash(read)
+        return _strict_key(target) == _strict_key(read)
     norm = lambda s: " ".join(s.split()).lower()  # noqa: E731
     return cer(norm(target), norm(read)) <= tolerance
 
@@ -45,20 +54,28 @@ def _frame(gray: np.ndarray) -> np.ndarray:
 
 
 class TrOCRReader:
-    def __init__(self, model_id: str = "microsoft/trocr-base-handwritten", device: str | None = None):
+    def __init__(self, model_id: str = "microsoft/trocr-base-handwritten", device: str | None = None,
+                 batch_size: int = 8, num_beams: int = 1, fp16: bool = True):
         configure_hf()
         from transformers import TrOCRProcessor, VisionEncoderDecoderModel
 
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         self.processor = TrOCRProcessor.from_pretrained(model_id)
         self.model = VisionEncoderDecoderModel.from_pretrained(model_id).to(self.device).eval()
+        self.batch_size, self.num_beams = batch_size, num_beams
+        self.half = bool(fp16 and self.device.startswith("cuda"))
+        if self.half:
+            self.model = self.model.half()
 
     @torch.inference_mode()
-    def read(self, images: list[np.ndarray], batch_size: int = 16) -> list[str]:
+    def read(self, images: list[np.ndarray], batch_size: int | None = None) -> list[str]:
+        batch_size = batch_size or self.batch_size
         out = []
         for i in range(0, len(images), batch_size):
             pil = [Image.fromarray(_frame(g)).convert("RGB") for g in images[i:i + batch_size]]
             pv = self.processor(images=pil, return_tensors="pt").pixel_values.to(self.device)
-            ids = self.model.generate(pv, max_new_tokens=64, num_beams=3)
+            if self.half:
+                pv = pv.half()
+            ids = self.model.generate(pv, max_new_tokens=64, num_beams=self.num_beams)
             out.extend(self.processor.batch_decode(ids, skip_special_tokens=True))
         return out

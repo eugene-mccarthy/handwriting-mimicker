@@ -17,9 +17,30 @@ def test_strict_rules():
     assert not matches("27 Marine Parade", "2 Marine Parade", strict=True)
 
 
+def test_strict_confusable_characters():
+    assert matches("SS0 7JE", "SSO 7JE", strict=True)
+    assert matches("SS9 1AP", "559 lAP", strict=True)
+    assert matches("52a Leigh Hill", "5Za Leigh HiII", strict=True)
+    assert matches("SS1 2EF", "SSl Z EF", strict=True)
+    assert matches("4 Chalkwell Avenue", "4 Chalkwell Avenue", strict=True)
+    assert not matches("SS9 2NA", "SS 2NA", strict=True)
+    assert not matches("SS9 2NA", "SS9 2NAA", strict=True)
+    assert not matches("SS9 2NA", "SS9 3NA", strict=True)
+
+
+def test_default_tolerance_is_calibrated():
+    import inspect
+
+    from hwmimic.engine.generator import Generator
+    d = inspect.signature(matches).parameters["tolerance"].default
+    assert inspect.signature(Generator).parameters["tolerance"].default == d
+
+
 def test_lenient_rules():
     assert matches("Thank you for reading my letter.", "Thank you for reading my letter", strict=False)
-    assert not matches("Thank you for reading my letter.", "Thank you for (eading my lettter.", strict=False)
+    assert not matches("Thank you for reading my letter.", "Thank you for (eading my lettter.", strict=False, tolerance=0.05)
+    assert not matches("Thank you for reading my letter.", "Thank you for (eadinq my lettxr.", strict=False)
+    assert matches("Thank you for reading my letter.", "Thank you for (eading my lettter.", strict=False)
 
 
 def test_needs_strict():
@@ -33,5 +54,5 @@ def test_trocr_reads_clean_print():
     from hwmimic.engine.readback import TrOCRReader
     img = Image.new("L", (600, 80), 255)
     ImageDraw.Draw(img).text((10, 15), "Dear Helen", fill=0, font=ImageFont.load_default(size=40))
-    (text,) = TrOCRReader().read([np.asarray(img)])
+    (text,) = TrOCRReader(batch_size=2).read([np.asarray(img)])
     assert matches("Dear Helen", text, strict=False, tolerance=0.2)

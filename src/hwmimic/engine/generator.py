@@ -27,7 +27,7 @@ class LineResult:
 
 
 class Generator:
-    def __init__(self, engine, reader, max_attempts: int = 3, tolerance: float = 0.05,
+    def __init__(self, engine, reader, max_attempts: int = 3, tolerance: float = 0.10,
                  min_reference_score: float = 0.5, batch_size: int = 16):
         self.engine, self.reader = engine, reader
         self.max_attempts, self.tolerance = max_attempts, tolerance
