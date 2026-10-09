@@ -1,0 +1,131 @@
+"""Place generated handwriting lines inside a text box, in millimetres."""
+import math
+import random
+import re
+from dataclasses import dataclass
+
+import numpy as np
+
+from hwmimic.imaging import ink_band, ink_mask
+from hwmimic.render.vector import pen_level, trace_outlines
+
+PT_MM = 25.4 / 72
+BODY_PER_EM = 0.5  # letter body (x-height) as a fraction of the point size
+
+
+@dataclass
+class TextBox:
+    width_mm: float
+    height_mm: float
+    align: str = "left"
+    valign: str = "top"
+
+
+@dataclass
+class Style:
+    size_pt: float = 14.0
+    line_spacing: float = 1.6
+    pen: float = 0.5
+    colour: str = "#1a1a1a"
+    natural: bool = True
+
+
+@dataclass
+class Block:
+    polygons: list[np.ndarray]
+    width_mm: float
+    height_mm: float
+    overflow: bool
+
+
+def wrap_text(text: str, max_chars: int) -> list[str]:
+    out = []
+    for para in text.split("\n"):
+        line = ""
+        for word in para.split():
+            cand = f"{line} {word}".strip()
+            if len(cand) <= max_chars or not line:
+                line = cand
+            else:
+                out.append(line)
+                line = word
+        out.append(line)
+    return out
+
+
+def body_mm(size_pt: float) -> float:
+    return size_pt * PT_MM * BODY_PER_EM
+
+
+def chars_per_line(box_width_mm: float, size_pt: float, metrics: dict) -> int:
+    mm_per_px = body_mm(size_pt) / metrics["body64"]
+    return max(8, int(box_width_mm / (metrics["wpc64"] * mm_per_px)))
+
+
+def layout_block(lines: list[np.ndarray], box: TextBox, style: Style, seed: int) -> Block:
+    rng = random.Random(seed)
+    bmm = body_mm(style.size_pt)
+    step = style.size_pt * PT_MM * style.line_spacing
+    level = pen_level(style.pen)
+    placed, overflow = [], False
+    baseline = bmm * 1.8  # room for ascenders above the first line's body
+    for img in lines:
+        top, bottom = ink_band(img)
+        scale = bmm / max(1, bottom - top)
+        ca, sa = 1.0, 0.0
+        if style.natural:
+            angle = math.radians(rng.uniform(-0.6, 0.6))
+            dy = rng.uniform(-0.1, 0.1) * bmm
+            ca, sa = math.cos(angle), math.sin(angle)
+        else:
+            dy = 0.0
+        # Trace first, then position from the traced extent: outlines sit a fraction of a
+        # pixel outside the ink, so positioning from raw ink columns can spill past the box.
+        line_polys = []
+        for poly in trace_outlines(img, level=level):
+            p = (poly - [0, bottom]) * scale  # origin: line baseline
+            p = np.stack([p[:, 0] * ca - p[:, 1] * sa, p[:, 0] * sa + p[:, 1] * ca], 1)
+            line_polys.append(p)
+        if not line_polys:
+            baseline += step
+            continue
+        lo = min(p[:, 0].min() for p in line_polys)
+        hi = max(p[:, 0].max() for p in line_polys)
+        width = hi - lo
+        if box.align == "right":
+            x0 = box.width_mm - width
+        elif box.align == "centre":
+            x0 = (box.width_mm - width) / 2
+        else:
+            x0 = 0.0
+            if style.natural:
+                x0 += rng.uniform(0, 0.6)
+        placed.extend(p + [x0 - lo, baseline + dy] for p in line_polys)
+        if width > box.width_mm + 0.5:
+            overflow = True
+        baseline += step
+    if placed:
+        allp = np.concatenate(placed)
+        if box.valign == "middle":
+            shift = (box.height_mm - (allp[:, 1].max() - allp[:, 1].min())) / 2 - allp[:, 1].min()
+            placed = [p + [0, shift] for p in placed]
+            allp = np.concatenate(placed)
+        if allp[:, 1].max() > box.height_mm + 0.5 or allp[:, 1].min() < -0.5:
+            overflow = True
+        if allp[:, 0].min() < -0.5 or allp[:, 0].max() > box.width_mm + 0.5:
+            overflow = True
+    return Block(placed, box.width_mm, box.height_mm, overflow)
+
+
+def normalise_postcode(pc: str) -> str:
+    s = re.sub(r"\s+", "", pc).upper()
+    return f"{s[:-3]} {s[-3:]}" if len(s) > 3 else s
+
+
+def format_address(name_lines: list[str], street_lines: list[str], town: str, postcode: str) -> list[str]:
+    """Royal Mail style: no trailing punctuation, post town and postcode in capitals, postcode last."""
+    def clean(s: str) -> str:
+        return s.strip().rstrip(",.").strip()
+    names = [clean(n) for n in name_lines if clean(n)][:2]
+    streets = [clean(s) for s in street_lines if clean(s)]
+    return names + streets + [clean(town).upper(), normalise_postcode(postcode)]
