@@ -180,3 +180,15 @@ def test_write_fitted_rewraps_when_hand_is_wider_than_estimated(tmp_path):
     results = write_fitted(gen, p, text, 100, style, seed=0)
     widths = [layout_block([r.image], TextBox(1e6, 1e6), style, 0).content_width() for r in results]
     assert max(widths) <= 100
+
+
+def test_merge_chunks_keep_csv_order(client, monkeypatch):
+    from hwmimic.web import app as web_app
+    monkeypatch.setattr(web_app, "MERGE_CHUNK", 2)
+    names = ["Ann Lee", "Bob Day", "Cat Ng", "Dan Orr", "Eve Pym"]
+    csv_text = "name,address1,town,postcode\n" + "".join(f"{n},1 High St,Leigh,SS9 1AA\n" for n in names)
+    r = client.post("/api/merge", data={"profile": "jane", "mode": "DL", "settings": "{}"},
+                    files={"recipients": ("r.csv", csv_text, "text/csv")}).json()
+    assert r["status"] == "done" and r["result"]["pages"] == 5, r
+    pdf = PdfReader(io.BytesIO(client.get(f"/api/jobs/{r['id']}/mailing.pdf").content))
+    assert len(pdf.pages) == 5

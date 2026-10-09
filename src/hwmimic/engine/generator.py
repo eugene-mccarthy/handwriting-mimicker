@@ -28,7 +28,7 @@ class LineResult:
 
 class Generator:
     def __init__(self, engine, reader, max_attempts: int = 3, tolerance: float = 0.10,
-                 min_reference_score: float = 0.5, batch_size: int = 16):
+                 min_reference_score: float = 0.5, batch_size: int = 32):
         self.engine, self.reader = engine, reader
         self.max_attempts, self.tolerance = max_attempts, tolerance
         self.min_reference_score, self.batch_size = min_reference_score, batch_size
@@ -45,6 +45,8 @@ class Generator:
             if not pending:
                 break
             rng.shuffle(pending)
+            # A batch runs until its longest line finishes, so group lines of similar length.
+            pending.sort(key=lambda i: len(requests[i].text))
             produced: dict[int, tuple[np.ndarray, str, int]] = {}
             for g in range(0, len(pending), self.batch_size):
                 idxs = pending[g:g + self.batch_size]

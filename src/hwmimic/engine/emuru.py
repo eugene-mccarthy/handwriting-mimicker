@@ -18,7 +18,7 @@ STOP_WINDOW = 10
 
 
 class EmuruEngine:
-    def __init__(self, device: str | None = None, model=None):
+    def __init__(self, device: str | None = None, model=None, half: bool = True):
         configure_hf()
         if model is None:
             from transformers import AutoModel
@@ -26,6 +26,15 @@ class EmuruEngine:
             model = AutoModel.from_pretrained(EMURU_REPO, trust_remote_code=True)
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         self.model = model.to(self.device).eval()
+        # Half precision for the T5 transformer only (the VAE stays in fp32): halves its
+        # 3 GB of weights so Emuru + TrOCR fit a 6 GB card without spilling to system RAM.
+        self.dtype = torch.float16 if half and self.device.startswith("cuda") else torch.float32
+        for part in (self.model.T5, self.model.vae_to_t5, self.model.t5_to_vae, self.model.sos):
+            part.to(self.dtype)
+        if self.device.startswith("cuda"):
+            # On Windows (WDDM) an over-full card silently spills to shared system memory
+            # and runs ~30x slower; a cap makes PyTorch reuse its cache instead of growing.
+            torch.cuda.set_per_process_memory_fraction(0.8)
 
     @staticmethod
     def style_tensor(gray: np.ndarray) -> torch.Tensor:
@@ -36,16 +45,18 @@ class EmuruEngine:
     @torch.inference_mode()
     def generate_latents(self, style: torch.Tensor, style_text: str, gen_texts: list[str],
                          max_new_tokens: int = 128, stop: bool = True, generator: torch.Generator | None = None):
-        m, dev, b = self.model, self.device, len(gen_texts)
+        m, dev, b, dt = self.model, self.device, len(gen_texts), self.dtype
         tok = m.tokenizer([style_text + " " + t for t in gen_texts], return_tensors="pt", padding=True)
         ids, attn = tok.input_ids.to(dev), tok.attention_mask.to(dev)
         z = m.vae.encode(style.unsqueeze(0).to(dev).float()).latent_dist.sample(generator=generator)
         zseq = m.query_rearrange(z).expand(b, -1, -1)
+        to_t5 = lambda x: m.vae_to_t5(x.to(dt))  # noqa: E731
+        to_vae = lambda logits: m.t5_to_vae(logits).float()  # noqa: E731
         enc = m.T5.encoder(input_ids=ids, attention_mask=attn)
         sos = m.sos.weight.unsqueeze(0).expand(b, 1, -1)
         out = m.T5(encoder_outputs=enc, attention_mask=attn,
-                   decoder_inputs_embeds=torch.cat([sos, m.vae_to_t5(zseq)], 1), use_cache=True)
-        past, nxt = out.past_key_values, m.t5_to_vae(out.logits[:, -1:])
+                   decoder_inputs_embeds=torch.cat([sos, to_t5(zseq)], 1), use_cache=True)
+        past, nxt = out.past_key_values, to_vae(out.logits[:, -1:])
         pad = m.padding_token.view(1, -1)
         run = torch.zeros(b, dtype=torch.long, device=dev)
         stops = torch.full((b,), -1, dtype=torch.long, device=dev)
@@ -61,9 +72,9 @@ class EmuruEngine:
                     break
             if i == max_new_tokens - 1:
                 break
-            out = m.T5(encoder_outputs=enc, attention_mask=attn, decoder_inputs_embeds=m.vae_to_t5(nxt),
+            out = m.T5(encoder_outputs=enc, attention_mask=attn, decoder_inputs_embeds=to_t5(nxt),
                        past_key_values=past, use_cache=True)
-            past, nxt = out.past_key_values, m.t5_to_vae(out.logits[:, -1:])
+            past, nxt = out.past_key_values, to_vae(out.logits[:, -1:])
         new = torch.cat(new, 1)
         stops = torch.where(stops < 0, torch.full_like(stops, new.shape[1]), stops)
         return zseq, new, stops
@@ -85,5 +96,14 @@ class EmuruEngine:
     def generate(self, ref_image: np.ndarray, ref_text: str, texts: list[str], seed: int,
                  max_new_tokens: int = 128) -> list[np.ndarray]:
         g = torch.Generator(device=self.device).manual_seed(seed)
-        zseq, new, stops = self.generate_latents(self.style_tensor(ref_image), ref_text, texts, max_new_tokens, True, g)
+        try:
+            zseq, new, stops = self.generate_latents(self.style_tensor(ref_image), ref_text, texts,
+                                                     max_new_tokens, True, g)
+        except torch.OutOfMemoryError:
+            if len(texts) == 1:
+                raise
+            torch.cuda.empty_cache()  # too big for the card: write the batch in two halves
+            h = len(texts) // 2
+            return (self.generate(ref_image, ref_text, texts[:h], seed, max_new_tokens)
+                    + self.generate(ref_image, ref_text, texts[h:], seed + 1, max_new_tokens))
         return self.decode(zseq, new, stops)

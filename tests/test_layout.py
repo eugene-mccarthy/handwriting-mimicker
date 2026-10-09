@@ -54,3 +54,8 @@ def test_chars_per_line_rejects_empty_metrics():
     for m in ({}, {"wpc64": 0.0, "body64": 20.0}, {"wpc64": 10.0, "body64": 0.0}):
         with pytest.raises(ValueError, match="no usable metrics"):
             chars_per_line(100, 14, m)
+
+
+def test_chars_per_line_capped_at_engine_line_length():
+    m = {"wpc64": 25.0, "body64": 20.0}  # a wide hand: ~32 characters fill the engine's 1024 px
+    assert chars_per_line(1000, 8, m) == int(1024 * 0.8 / 25.0)

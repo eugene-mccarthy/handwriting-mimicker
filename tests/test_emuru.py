@@ -18,14 +18,17 @@ def engine():
 
 
 @pytest.mark.model
-def test_kv_cache_matches_original_loop(engine):
+def test_kv_cache_matches_original_loop():
+    # The original loop is fp32-only and memory-hungry, so compare like with like on the CPU.
+    engine = EmuruEngine(device="cpu", half=False)
     m = engine.model
-    style = engine.style_tensor(_ref()).to(engine.device)
+    style = engine.style_tensor(_ref())
     torch.manual_seed(0)
     _, canvas, _ = m._generate(texts=["hello from the style line Dear Helen"], imgs=style.unsqueeze(0),
                                max_new_tokens=12, stopping_criteria="none")
     torch.manual_seed(0)
-    zseq, new, _ = engine.generate_latents(style, "hello from the style line", ["Dear Helen"], max_new_tokens=12, stop=False)
+    zseq, new, _ = engine.generate_latents(style, "hello from the style line", ["Dear Helen"],
+                                           max_new_tokens=12, stop=False)
     L = zseq.shape[1]
     assert torch.allclose(canvas[:, L:L + 12], new, atol=1e-3)
 

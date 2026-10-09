@@ -11,6 +11,8 @@ from hwmimic.render.vector import pen_level, trace_outlines
 
 PT_MM = 25.4 / 72
 BODY_PER_EM = 0.5  # letter body (x-height) as a fraction of the point size
+ENGINE_LINE_PX = 1024  # Emuru writes at most 128 latent columns x 8 px per line
+ENGINE_FILL = 0.8  # generated hands run wider than the reference estimate; leave headroom
 
 
 @dataclass
@@ -66,7 +68,10 @@ def chars_per_line(box_width_mm: float, size_pt: float, metrics: dict) -> int:
     if body <= 0 or wpc <= 0:
         raise ValueError("profile has no usable metrics")
     mm_per_px = body_mm(size_pt) / body
-    return max(8, int(box_width_mm / (wpc * mm_per_px)))
+    # Longer lines get cut off by the engine, fail the read-back check and are retried
+    # in vain, so cap the wrap at what one generated line can hold.
+    engine_max = int(ENGINE_LINE_PX * ENGINE_FILL / wpc)
+    return max(8, min(engine_max, int(box_width_mm / (wpc * mm_per_px))))
 
 
 def layout_block(lines: list[np.ndarray], box: TextBox, style: Style, seed: int) -> Block:

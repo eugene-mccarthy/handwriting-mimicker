@@ -94,18 +94,42 @@ def _load(slug: str) -> StyleProfile:
         raise HTTPException(404, f"No candidate called '{slug}'.")
 
 
+MERGE_CHUNK = 8  # pieces written together; ~4 address lines each fills a 32-line batch
+
+
 def write_fitted(gen: Generator, profile: StyleProfile, text: str, box_w: float, style: Style, seed: int):
-    """Wrap, write and check; if the writer's hand comes out wider than estimated,
-    re-wrap to the measured width and write again (at most twice more)."""
-    max_chars = chars_per_line(box_w, style.size_pt, profile.metrics)
-    for _ in range(3):
-        lines = [t for t in wrap_text(text, max_chars) if t]
-        results = gen.generate_lines(profile, [LineRequest(t) for t in lines], seed)
-        widest = max(layout_block([r.image], TextBox(1e6, 1e6), style, seed).content_width() for r in results)
-        if widest <= box_w or max_chars <= 8:
+    return write_fitted_many(gen, profile, [text], box_w, style, seed)[0]
+
+
+def write_fitted_many(gen: Generator, profile: StyleProfile, texts: list[str], box_w: float, style: Style,
+                      seed: int):
+    """Wrap, write and check several texts in shared GPU batches. Any text whose hand comes
+    out wider than estimated is re-wrapped to the measured width and written again (at most
+    twice more); texts that fitted are kept."""
+    max_chars = [chars_per_line(box_w, style.size_pt, profile.metrics)] * len(texts)
+    out: list = [None] * len(texts)
+    todo = list(range(len(texts)))
+    for attempt in range(3):
+        reqs, owner = [], []
+        for i in todo:
+            for t in wrap_text(texts[i], max_chars[i]):
+                if t:
+                    reqs.append(LineRequest(t))
+                    owner.append(i)
+        results = gen.generate_lines(profile, reqs, seed + attempt) if reqs else []
+        still = []
+        for i in todo:
+            mine = [r for r, o in zip(results, owner) if o == i]
+            widest = max((layout_block([r.image], TextBox(1e6, 1e6), style, seed).content_width() for r in mine),
+                         default=0.0)
+            out[i] = mine
+            if widest > box_w and max_chars[i] > 8 and attempt < 2:
+                max_chars[i] = max(8, int(max_chars[i] * box_w / widest * 0.95))
+                still.append(i)
+        todo = still
+        if not todo:
             break
-        max_chars = max(8, int(max_chars * box_w / widest * 0.95))
-    return results
+    return out
 
 
 def create_app(inline_jobs: bool = False) -> FastAPI:
@@ -271,10 +295,15 @@ def create_app(inline_jobs: bool = False) -> FastAPI:
             page_w, page_h, bx, by, bw, bh = envelope_box(mode)
             box = TextBox(bw, bh)
         writer, manifest, done_pages, flagged_rows = PdfWriter(), [], 0, []
+        written: dict[int, list] = {}
         for i, row in enumerate(rows):
-            job.message = f"Writing piece {i + 1} of {len(rows)}"
-            text = _row_text(mode, template, row)
-            results = write_fitted(gen, p, text, box.width_mm, s.style(), s.seed * 100003 + i)
+            if i not in written:  # write the next chunk of pieces together so the GPU batches stay full
+                chunk = list(range(i, min(i + MERGE_CHUNK, len(rows))))
+                job.message = f"Writing pieces {chunk[0] + 1}-{chunk[-1] + 1} of {len(rows)}"
+                texts = [_row_text(mode, template, rows[k]) for k in chunk]
+                written = dict(zip(chunk, write_fitted_many(gen, p, texts, box.width_mm, s.style(),
+                                                             s.seed * 100003 + i)))
+            results = written[i]
             flagged = [r for r in results if r.flagged]
             status = "flagged" if flagged else "ok"
             if flagged:
