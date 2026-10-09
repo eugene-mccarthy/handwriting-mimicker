@@ -68,28 +68,13 @@ def test_write_refuses_flagged_lines(tmp_path, monkeypatch):
     assert "flagged" in r.output.lower()
 
 
-def test_write_requires_consent(tmp_path, monkeypatch):
+def test_write_needs_no_consent_record(tmp_path, monkeypatch):
     p = _profile(tmp_path)
     p.consent = None
     p.save()
-    _patch(monkeypatch, tmp_path, ["x"])
-    r = runner.invoke(cli.app, ["write", "--profile", "jane", "--text", "x", "--out", str(tmp_path / "o.png")])
-    assert r.exit_code == 3
-
-
-def test_consent_refusal_never_loads_models(tmp_path, monkeypatch):
-    p = _profile(tmp_path)
-    p.consent = None
-    p.save()
-    _patch(monkeypatch, tmp_path, [])
-
-    def boom():
-        raise AssertionError("model constructed before consent check")
-
-    monkeypatch.setattr(cli, "make_engine", boom)
-    monkeypatch.setattr(cli, "make_reader", boom)
-    r = runner.invoke(cli.app, ["write", "--profile", "jane", "--text", "x", "--out", str(tmp_path / "o.png")])
-    assert r.exit_code == 3
+    _patch(monkeypatch, tmp_path, ["Dear Helen,"])
+    r = runner.invoke(cli.app, ["write", "--profile", "jane", "--text", "Dear Helen,", "--out", str(tmp_path / "o.png")])
+    assert r.exit_code == 0, r.output
 
 
 def test_write_rejects_bad_suffix_and_box(tmp_path, monkeypatch):
@@ -207,20 +192,6 @@ def test_write_accepts_center_spelling(tmp_path, monkeypatch):
     assert r.exit_code == 0, r.output
 
 
-def test_score_requires_consent(tmp_path, monkeypatch):
-    p = _profile(tmp_path)
-    p.consent = None
-    p.save()
-    _patch(monkeypatch, tmp_path, [])
-
-    def boom():
-        raise AssertionError("model constructed before consent check")
-
-    monkeypatch.setattr(cli, "make_engine", boom)
-    r = runner.invoke(cli.app, ["score", "jane"])
-    assert r.exit_code == 3
-
-
 def _form_args(tmp_path, image, slug="f", extra=()):
     ev = tmp_path / "consent.pdf"
     ev.write_bytes(b"%PDF-signed")
@@ -242,14 +213,15 @@ def test_profile_from_form_bad_inputs_are_clean_errors(tmp_path, monkeypatch):
     assert r.exit_code == 1
 
 
-def test_profile_from_form_requires_consent_evidence(tmp_path, monkeypatch):
+def test_profile_from_form_consent_is_optional_but_evidence_must_exist(tmp_path, monkeypatch):
+    from test_form_photo import _filled_photo
     monkeypatch.setenv("HWMIMIC_DATA", str(tmp_path))
-    img = tmp_path / "blank.png"
-    Image.new("RGB", (60, 80), "white").save(img)
-    r = runner.invoke(cli.app, ["profile-from-form", "f", "--image", str(img), "--name", "F", "--consent-by", "F",
-                                "--consent-date", "2026-10-09"])
-    assert r.exit_code == 2 and "consent-evidence" in r.output
-    r = runner.invoke(cli.app, ["profile-from-form", "f", "--image", str(img), "--name", "F", "--consent-by", "F",
+    photo = tmp_path / "photo.png"
+    Image.fromarray(_filled_photo(tmp_path)).save(photo)
+    r = runner.invoke(cli.app, ["profile-from-form", "f", "--image", str(photo), "--name", "F"])
+    assert r.exit_code == 0, r.output
+    assert StyleProfile.load(tmp_path / "profiles" / "f").consent is None
+    r = runner.invoke(cli.app, ["profile-from-form", "g", "--image", str(photo), "--name", "G", "--consent-by", "G",
                                 "--consent-date", "2026-10-09", "--consent-evidence", str(tmp_path / "nope.pdf")])
     assert r.exit_code == 2
 

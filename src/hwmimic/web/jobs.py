@@ -1,5 +1,6 @@
 """Background jobs for the Studio: one GPU worker, progress polling, results on disk."""
 import threading
+import time
 import traceback
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -12,16 +13,21 @@ from typing import Any, Callable
 class Job:
     id: str
     kind: str
-    status: str = "queued"  # queued | running | done | failed
+    status: str = "queued"  # queued | running | done | failed | cancelled
     progress: float = 0.0
     message: str = ""
     result: dict = field(default_factory=dict)
     error: str = ""
     dir: Path | None = None
+    cancelled: bool = False  # set by the Stop button; long jobs check it between pieces
+    started: float | None = None
+    finished: float | None = None
 
     def public(self) -> dict:
+        elapsed = ((self.finished or time.time()) - self.started) if self.started else 0.0
         return {"id": self.id, "kind": self.kind, "status": self.status, "progress": round(self.progress, 3),
-                "message": self.message, "result": self.result, "error": self.error}
+                "message": self.message, "result": self.result, "error": self.error,
+                "cancelled": self.cancelled, "elapsed": round(elapsed, 1)}
 
 
 class JobRunner:
@@ -42,13 +48,18 @@ class JobRunner:
             self.jobs[job.id] = job
 
         def run():
-            job.status = "running"
+            if job.cancelled:  # stopped while waiting for the GPU
+                job.status = "cancelled"
+                return
+            job.status, job.started = "running", time.time()
             try:
                 job.result = fn(job) or {}
                 job.status, job.progress = "done", 1.0
             except Exception as e:  # surfaced to the UI, never swallowed
                 job.status, job.error = "failed", f"{type(e).__name__}: {e}"
                 traceback.print_exc()
+            finally:
+                job.finished = time.time()
 
         if self.inline:
             run()

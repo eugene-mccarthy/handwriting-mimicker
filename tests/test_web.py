@@ -23,13 +23,15 @@ class FakeEngine:
 
 
 class EchoReader:
-    """Reads back exactly what was intended, except texts containing 'BAD'."""
+    """Reads back exactly what was intended, except texts containing one of `broken`."""
 
     def __init__(self):
         self.intended = {}  # id(image array) -> text the engine was asked to write
+        self.broken = {"BAD"}
 
     def read(self, images):
-        return ["???" if "BAD" in t else t for t in (self.intended[id(i)] for i in images)]
+        texts = [self.intended.get(id(i), "my best guess") for i in images]  # unknown images: a scanned letter
+        return ["???" if any(b in t for b in self.broken) else t for t in texts]
 
 
 @pytest.fixture
@@ -38,10 +40,15 @@ def client(tmp_path, monkeypatch):
     reader = EchoReader()
     engine = FakeEngine()
     real_generate = engine.generate
+    calls: list[str] = []
 
     def generate(ref_image, ref_text, texts, seed):  # remember intended texts for the echo reader
         images = real_generate(ref_image, ref_text, texts, seed)
         reader.intended.update({id(i): t for i, t in zip(images, texts)})
+        calls.extend(texts)
+        if any("STOP" in t for t in texts):  # simulate pressing Stop while this piece is written
+            for job in app.state.jobs.jobs.values():
+                job.cancelled = True
         return images
 
     engine.generate = generate
@@ -52,13 +59,13 @@ def client(tmp_path, monkeypatch):
         img = Image.new("L", (400, 64), 255)
         ImageDraw.Draw(img).text((8, 14), f"reference line {k}", fill=0, font=ImageFont.load_default(size=28))
         p.add_line(f"reference line {k}", np.asarray(img))
-    ev = tmp_path / "consent.txt"
-    ev.write_text("signed")
-    p.attach_consent("Jane Doe", "2026-10-09", ev)
     p.compute_metrics()
-    p.save()
-    StyleProfile.create("noconsent", "No Consent", tmp_path / "profiles").save()
-    return TestClient(create_app(inline_jobs=True))
+    p.save()  # a font: no candidate or consent record needed
+    StyleProfile.create("empty", "Empty", tmp_path / "profiles").save()
+    app = create_app(inline_jobs=True)
+    c = TestClient(app)
+    c.reader, c.calls = reader, calls
+    return c
 
 
 def _write(client, text="Dear Helen,", **settings):
@@ -72,7 +79,8 @@ def _write(client, text="Dear Helen,", **settings):
 def test_index_and_profiles(client):
     assert "Handwriting Studio" in client.get("/").text
     ps = {p["slug"]: p for p in client.get("/api/profiles").json()}
-    assert ps["jane"]["consent"] and not ps["noconsent"]["consent"]
+    assert ps["jane"]["ready"] and not ps["empty"]["ready"]  # no sample lines yet
+    assert "consent" not in ps["jane"]
     assert client.get(f"/api/profiles/jane/lines/{ps['jane']['sample_line']}.png").headers["content-type"] == "image/png"
 
 
@@ -97,9 +105,12 @@ def test_flagged_export_needs_allow(client):
     assert client.post(f"/api/jobs/{jid}/export", json={"fmt": "svg", "settings": {}, "allow_flagged": True}).status_code == 200
 
 
-def test_consent_required(client):
-    r = client.post("/api/write", json={"profile": "noconsent", "text": "hi"})
-    assert r.status_code == 403
+def test_render_reports_the_size_of_the_writing(client):
+    jid = _write(client, text="Dear Helen,\nThank you", box_w=120, box_h=80)
+    r = client.post(f"/api/jobs/{jid}/render", json={"box_w": 120, "box_h": 80}).json()
+    assert 0 < r["content"]["h"] < 80 and 0 < r["content"]["w"] <= 120  # lets the page fit the box to the writing
+    fitted = client.post(f"/api/jobs/{jid}/render", json={"box_w": 120, "box_h": r["content"]["h"] + 1}).json()
+    assert not fitted["overflow"]
 
 
 def test_envelope_pdf_is_envelope_sized(client):
@@ -112,6 +123,12 @@ def test_envelope_pdf_is_envelope_sized(client):
     pdf = client.post(f"/api/jobs/{r['id']}/export", json={"fmt": "pdf", "settings": {}})
     page = PdfReader(io.BytesIO(pdf.content)).pages[0]
     assert abs(float(page.mediabox.width) - 220 * 72 / 25.4) < 1
+
+
+def test_envelope_geometry_is_served_for_the_preview(client):
+    env = client.get("/api/envelopes").json()
+    assert env["DL"] == dict(zip(["w", "h", "x", "y", "bw", "bh"], envelope_box("DL")))
+    assert set(env) == {"DL", "C5", "C6"}
 
 
 def test_envelope_box_clear_of_stamp_and_barcode_zones():
@@ -141,10 +158,149 @@ def test_merge_letter_template_checks_columns(client):
 def test_form_download_and_bad_slug(client):
     r = client.post("/api/form", data={"name": "Jane Doe"})
     assert r.content[:4] == b"%PDF"
-    bad = client.post("/api/profiles/from-letter", data={"slug": "Bad Slug", "name": "x", "consent_by": "x",
-                                                         "consent_date": "2026-10-09", "transcript": "a"},
-                      files={"pdf": ("a.pdf", b"x"), "evidence": ("e.txt", b"x")})
+    bad = client.post("/api/profiles/from-letter", data={"slug": "Bad Slug", "name": "x", "transcript": "a"},
+                      files={"pdf": ("a.pdf", b"x")})
     assert bad.status_code == 400
+
+
+def test_retry_rewrites_only_the_flagged_lines(client):
+    client.reader.broken = {"FLAKY"}
+    jid = _write(client, text="Dear Helen,\nFLAKY line", box_w=150)
+    first = client.post(f"/api/jobs/{jid}/render", json={"box_w": 150}).json()
+    assert [l["flagged"] for l in first["lines"]] == [False, True]
+    client.reader.broken = set()
+    client.calls.clear()
+    r = client.post(f"/api/jobs/{jid}/retry").json()
+    assert r["status"] == "done", r
+    assert client.calls == ["FLAKY line"]  # the good line is kept, not rewritten
+    after = client.post(f"/api/jobs/{r['id']}/render", json={"box_w": 150}).json()
+    assert after["flagged"] == 0 and [l["text"] for l in after["lines"]] == ["Dear Helen,", "FLAKY line"]
+    assert client.post(f"/api/jobs/{r['id']}/retry").status_code == 409  # nothing left to fix
+
+
+def test_job_reports_elapsed_time(client):
+    r = client.post("/api/write", json={"profile": "jane", "text": "hi"}).json()
+    assert r["elapsed"] >= 0
+
+
+ENVELOPE_CSV = ("Title,First Name,Surname,Address Line 1,Address Line 2,Town,Post Code\n"
+                "Mrs,Ann,Lee,1 High St,,Leigh-on-Sea,ss91aa\n"
+                "Mr,Bob,Ray,2 Low St,Flat 2,Southend,\n"
+                "Dr,Cat,Ng,3 Mid Rd,,Westcliff,SS0\n")
+
+
+def _preview(client, csv_text, **data):
+    r = client.post("/api/merge/preview", data={"mode": "DL", **data}, files={"recipients": ("r.csv", csv_text, "text/csv")})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_merge_preview_guesses_columns_and_reports_problems(client):
+    p = _preview(client, ENVELOPE_CSV)
+    assert p["rows"] == 3 and p["columns"][0] == "Title"
+    assert p["mapping"] == {"name": ["Title", "First Name", "Surname"], "address": ["Address Line 1", "Address Line 2"],
+                            "town": "Town", "postcode": "Post Code"}
+    assert p["samples"][0]["text"] == "Mrs Ann Lee\n1 High St\nLEIGH-ON-SEA\nSS9 1AA"
+    assert not p["errors"]
+    warnings = " ".join(p["warnings"])
+    assert "no postcode" in warnings and "row 2" in warnings
+    assert "row 3" in warnings and "SS0" in warnings  # malformed postcode
+    assert p["estimate_s"][0] > 0 and p["lines_per_piece"] == pytest.approx(4)
+
+
+def test_merge_preview_without_postcode_column_is_an_error(client):
+    p = _preview(client, "name,address1,town\nAnn,1 High St,Leigh\n")
+    assert p["mapping"]["postcode"] is None and any("postcode" in e for e in p["errors"])
+
+
+def test_merge_uses_chosen_columns(client):
+    csv_text = "Who,Street,Place,PC\nAnn Lee,1 High St,Leigh-on-Sea,SS9 1AA\n"
+    cols = '{"name": ["Who"], "address": ["Street"], "town": "Place", "postcode": "PC"}'
+    p = _preview(client, csv_text, columns=cols)
+    assert p["samples"][0]["text"] == "Ann Lee\n1 High St\nLEIGH-ON-SEA\nSS9 1AA"
+    r = client.post("/api/merge", data={"profile": "jane", "mode": "DL", "columns": cols},
+                    files={"recipients": ("r.csv", csv_text, "text/csv")}).json()
+    assert r["status"] == "done" and r["result"]["pages"] == 1
+    bad = client.post("/api/merge/preview", data={"mode": "DL", "columns": '{"name": ["Nope"], "address": [], "town": null, "postcode": "PC"}'},
+                      files={"recipients": ("r.csv", csv_text, "text/csv")}).json()
+    assert any("Nope" in e for e in bad["errors"])
+
+
+def test_merge_letter_placeholders_match_headers_loosely(client):
+    csv_text = "First Name,Ward\nAnn,Chalkwell\n,Belfairs\n"
+    p = _preview(client, csv_text, mode="letter", template="Dear {{first_name}},\r\nSee you in {{ Ward }}.")
+    assert p["samples"][0]["text"] == "Dear Ann,\nSee you in Chalkwell."
+    assert any("empty" in w and "row 2" in w for w in p["warnings"])
+    missing = _preview(client, csv_text, mode="letter", template="Dear {{nickname}},")
+    assert any("nickname" in e for e in missing["errors"])
+
+
+def test_merge_reads_excel_ansi_csv(client):
+    csv_bytes = "name,address1,town,postcode\nRenée Côté,1 High St,Leigh-on-Sea,SS9 1AA\n".encode("cp1252")
+    p = client.post("/api/merge/preview", data={"mode": "DL"}, files={"recipients": ("r.csv", csv_bytes, "text/csv")}).json()
+    assert p["samples"][0]["text"].startswith("Renée Côté")
+
+
+def test_merge_limit_writes_only_the_first_rows(client):
+    r = client.post("/api/merge", data={"profile": "jane", "mode": "DL", "limit": "2"},
+                    files={"recipients": ("r.csv", ENVELOPE_CSV.replace(",SS0\n", ",SS0 7CC\n").replace("Southend,\n", "Southend,SS1 2BB\n"), "text/csv")}).json()
+    assert r["status"] == "done", r
+    assert r["result"]["rows"] == 2 and r["result"]["pages"] == 2 and r["result"]["seconds_per_piece"] >= 0
+    previews = r["result"]["previews"]  # a trial shows its pieces on screen
+    assert [p["row"] for p in previews] == [1, 2] and previews[0]["svg"].startswith("<svg")
+    assert previews[0]["page"]["envelope"] == "DL" and previews[0]["box"]["w"] == envelope_box("DL")[4]
+    inline = client.get(f"/api/jobs/{r['id']}/mailing.pdf?inline=1")
+    assert inline.headers["content-disposition"].startswith("inline")
+
+
+def test_stopping_a_merge_keeps_the_finished_pieces(client):
+    csv_text = "name,address1,town,postcode\nAnn,1 High St,Leigh,SS9 1AA\nSTOP Bob,2 Low St,Leigh,SS9 1AB\nCat,3 Mid Rd,Leigh,SS9 1AC\n"
+    r = client.post("/api/merge", data={"profile": "jane", "mode": "DL"}, files={"recipients": ("r.csv", csv_text, "text/csv")}).json()
+    assert r["status"] == "done" and r["result"]["stopped"] and r["result"]["pages"] == 2
+    assert "previews" not in r["result"]  # full runs don't carry on-screen previews
+    manifest = client.get(f"/api/jobs/{r['id']}/manifest.csv").text.splitlines()
+    assert manifest[3].startswith("3,not-written")
+    assert client.post(f"/api/jobs/{r['id']}/cancel").status_code == 409  # already finished
+
+
+def _letter_pdf(tmp_path, lines=("Dear Helen, thank you", "for reading my letter", "Best wishes, Jane")):
+    page = Image.new("L", (1200, 900), 255)
+    d = ImageDraw.Draw(page)
+    for k, t in enumerate(lines):
+        d.text((100, 150 + k * 160), t, fill=0, font=ImageFont.load_default(size=56))
+    pdf = tmp_path / "letter.pdf"
+    page.save(pdf, "PDF", resolution=150)
+    return pdf.read_bytes()
+
+
+def test_letter_lines_are_read_for_checking(client, tmp_path):
+    r = client.post("/api/letter/lines", files={"pdf": ("letter.pdf", _letter_pdf(tmp_path), "application/pdf")})
+    assert r.status_code == 200, r.text
+    job = r.json()
+    assert job["status"] == "done", job
+    lines = job["result"]["lines"]
+    assert [l["index"] for l in lines] == [0, 1, 2] and lines[0]["image"].startswith("data:image/png;base64,")
+    assert all(l["guess"] == "my best guess" for l in lines)  # what the reader made of each line
+    assert client.post("/api/letter/lines", files={"pdf": ("x.pdf", b"not a pdf")}).status_code == 422
+
+
+def test_font_from_letter_is_named_not_assigned_to_anyone(client, tmp_path):
+    data = {"name": "Lauren's hand", "transcript": "Dear Helen, thank you\nfor reading my letter\nBest wishes, Jane"}
+    files = {"pdf": ("letter.pdf", _letter_pdf(tmp_path), "application/pdf")}
+    r = client.post("/api/profiles/from-letter", data=data, files=files)
+    assert r.status_code == 200, r.text
+    assert r.json() == {"slug": "lauren-s-hand", "lines": 3}
+    font = {p["slug"]: p for p in client.get("/api/profiles").json()}["lauren-s-hand"]
+    assert font["name"] == "Lauren's hand" and font["ready"]
+    again = client.post("/api/profiles/from-letter", data=data, files=files)
+    assert again.status_code == 409 and "Lauren's hand" in again.json()["detail"]
+    assert client.post("/api/profiles/from-letter", data={**data, "force": "true"}, files=files).status_code == 200
+    assert _write_with(client, "lauren-s-hand")
+
+
+def _write_with(client, slug):
+    r = client.post("/api/write", json={"profile": slug, "text": "hello"}).json()
+    return r["status"] == "done"
 
 
 def test_write_fitted_rewraps_when_hand_is_wider_than_estimated(tmp_path):

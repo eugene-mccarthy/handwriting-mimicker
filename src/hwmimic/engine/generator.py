@@ -1,6 +1,7 @@
 """Turn line requests into checked handwriting line images."""
 import random
 from dataclasses import dataclass
+from typing import Callable
 
 import numpy as np
 
@@ -74,11 +75,13 @@ class Generator:
         return results  # type: ignore[return-value]
 
 
-def score_references(profile: StyleProfile, engine, reader, phrase: str = "Thank you for your support.") -> None:
-    for sample in profile.lines:
-        if sample.excluded:
-            continue
-        (img,) = engine.generate(profile.load_image(sample), sample.text, [phrase], 0)
-        (read,) = reader.read([img])
-        sample.score = max(0.0, 1.0 - cer(phrase.lower(), " ".join(read.split()).lower()))
+def score_references(profile: StyleProfile, engine, reader, phrase: str = "Thank you for your support.",
+                     progress: Callable[[float], None] | None = None) -> None:
+    for k, sample in enumerate(profile.lines, 1):
+        if not sample.excluded:
+            (img,) = engine.generate(profile.load_image(sample), sample.text, [phrase], 0)
+            (read,) = reader.read([img])
+            sample.score = max(0.0, 1.0 - cer(phrase.lower(), " ".join(read.split()).lower()))
+        if progress:
+            progress(k / len(profile.lines))
     profile.save()

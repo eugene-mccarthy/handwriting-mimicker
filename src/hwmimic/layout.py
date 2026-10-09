@@ -41,6 +41,10 @@ class Block:
         """Right-most extent of the drawn ink, in mm from the box's left edge."""
         return float(max(p[:, 0].max() for p in self.polygons)) if self.polygons else 0.0
 
+    def content_height(self) -> float:
+        """Lowest extent of the drawn ink, in mm from the box's top edge."""
+        return float(max(p[:, 1].max() for p in self.polygons)) if self.polygons else 0.0
+
 
 def wrap_text(text: str, max_chars: int) -> list[str]:
     out = []

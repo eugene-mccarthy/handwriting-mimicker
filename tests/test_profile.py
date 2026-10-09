@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from hwmimic.profile import Consent, ConsentMissing, StyleProfile
+from hwmimic.profile import Consent, StyleProfile
 
 
 def _line(width=300):
@@ -24,13 +24,7 @@ def test_roundtrip_and_references(tmp_path):
     assert [s.id for s in q.usable_references()] == [a.id]
     assert q.load_image(q.lines[0]).shape == (60, 300)
     assert q.metrics["wpc64"] > 0 and q.metrics["body64"] > 0
-    q.require_consent()
-
-
-def test_consent_required(tmp_path):
-    p = StyleProfile.create("x", "X", tmp_path)
-    with pytest.raises(ConsentMissing):
-        p.require_consent()
+    assert q.consent.given_by == "Jane Doe"
 
 
 def test_create_refuses_overwrite(tmp_path):

@@ -11,158 +11,198 @@
 <body>
 <header class="top">
   <h1>Handwriting Studio</h1>
-  <nav aria-label="Sections">
-    <button class="tab" data-tab="write" aria-selected="true">Write</button>
-    <button class="tab" data-tab="envelope">Envelope</button>
-    <button class="tab" data-tab="merge">Mail merge</button>
-    <button class="tab" data-tab="people">Candidates</button>
+  <nav role="tablist" aria-label="Sections">
+    <button class="tab" role="tab" id="tab-write" data-tab="write" aria-controls="pane-write">Write</button>
+    <button class="tab" role="tab" id="tab-envelope" data-tab="envelope" aria-controls="pane-envelope">Envelope</button>
+    <button class="tab" role="tab" id="tab-merge" data-tab="merge" aria-controls="pane-merge">Mail merge</button>
+    <button class="tab" role="tab" id="tab-fonts" data-tab="fonts" aria-controls="pane-fonts">Fonts</button>
   </nav>
-  <label class="who">Writing as
+  <label class="who">Font
     <select id="profile"></select>
   </label>
 </header>
+<p class="banner" id="no-fonts" hidden>There are no handwriting fonts yet. Make one from a sample of someone's handwriting first.
+  <button type="button" class="ghost" data-goto="fonts">Make a font</button></p>
 
 <main>
   <!-- WRITE -->
-  <section class="pane" id="pane-write">
-    <form class="controls" id="write-form">
-      <label>Text
-        <textarea name="text" rows="6" required>Dear Helen,
+  <section class="pane" id="pane-write" role="tabpanel" aria-labelledby="tab-write">
+    <form class="pane-form" id="write-form">
+      <div class="controls">
+        <p class="lede">A note or letter in handwriting, to print or to place in a design.</p>
+        <div class="group">
+          <label>What to write
+            <textarea name="text" rows="7" required>Dear Helen,
 Thank you for taking the time to read my letter.</textarea>
-      </label>
-      <fieldset class="pair">
-        <label>Box width (mm)<input name="box_w" type="number" min="10" max="400" value="120"></label>
-        <label>Box height (mm)<input name="box_h" type="number" min="10" max="400" value="40"></label>
-      </fieldset>
-      <div class="live">
-        <label>Size <output data-for="size_pt">14 pt</output><input name="size_pt" type="range" min="8" max="36" step="0.5" value="14"></label>
-        <label>Pen thickness <output data-for="pen">0.50</output><input name="pen" type="range" min="0" max="1" step="0.05" value="0.5"></label>
-        <label>Line spacing <output data-for="spacing">1.6</output><input name="spacing" type="range" min="1" max="3" step="0.1" value="1.6"></label>
-        <fieldset class="pair">
-          <label>Ink<input name="colour" type="color" value="#1f3a8a"></label>
-          <label>Align
-            <select name="align"><option value="left">Left</option><option value="centre">Centre</option><option value="right">Right</option></select>
           </label>
-        </fieldset>
-        <label class="check"><input name="natural" type="checkbox" checked> Natural tilt and drift</label>
+          <fieldset class="pair">
+            <legend>Box size</legend>
+            <label>Width (mm)<input name="box_w" type="number" min="10" max="400" value="120"></label>
+            <label>Height (mm)<input name="box_h" type="number" min="10" max="400" value="40"></label>
+          </fieldset>
+          <p class="hint">Or drag the edges of the box. The text wraps to the box's width.</p>
+          <div class="actions">
+            <button type="submit" class="primary">Write it</button>
+            <button type="button" class="ghost again" hidden>Write another version</button>
+          </div>
+        </div>
+      </div>
+      <div class="desk">
+        <div class="toolbar look" data-look="write" role="group" aria-label="The look of the writing"></div>
+        <p class="stale" hidden><span class="why"></span> <button type="button" class="linkish rewrite">Write it again</button></p>
+        <div class="canvas" id="canvas-write">
+          <div class="corner" aria-hidden="true">mm</div>
+          <div class="ruler h" aria-hidden="true"></div>
+          <div class="ruler v" aria-hidden="true"></div>
+          <div class="stage">
+            <div class="box" id="sheet-write">
+              <div class="ink"><p class="empty">Type what to write and press <b>Write it</b>.</p></div>
+              <span class="handle e" role="slider" tabindex="0" aria-label="Box width in millimetres" aria-valuemin="10" aria-valuemax="400"></span>
+              <span class="handle s" role="slider" tabindex="0" aria-label="Box height in millimetres" aria-valuemin="10" aria-valuemax="400"></span>
+              <span class="handle se" aria-hidden="true"></span>
+              <span class="dims" aria-hidden="true"></span>
+            </div>
+          </div>
+        </div>
+        <div class="result" id="result-write"></div>
       </div>
       <input name="seed" type="hidden" value="0">
-      <div class="actions">
-        <button type="submit" class="primary">Write it</button>
-        <button type="button" class="ghost" id="write-again">New variation</button>
-      </div>
-      <p class="hint">Size, pen, spacing, ink and alignment update the preview instantly. Changing the text or box writes it again.</p>
     </form>
-    <div class="desk" id="desk-write">
-      <div class="sheet" id="sheet-write"><p class="empty">Type some text and press <b>Write it</b>.</p></div>
-      <div class="result" id="result-write"></div>
-    </div>
   </section>
 
   <!-- ENVELOPE -->
-  <section class="pane" id="pane-envelope" hidden>
-    <form class="controls" id="env-form">
-      <label>Name<input name="name" required value="Mrs Helen Carter"></label>
-      <label>Address line 1<input name="a1" required value="27 Marine Parade"></label>
-      <label>Address line 2<input name="a2"></label>
-      <label>Post town<input name="town" required value="Leigh-on-Sea"></label>
-      <label>Postcode<input name="postcode" required value="SS9 2NA"></label>
-      <fieldset class="pair">
-        <label>Envelope
-          <select name="envelope"><option>DL</option><option>C5</option><option>C6</option></select>
-        </label>
-        <label>Size <output data-for="size_pt">16 pt</output><input name="size_pt" type="range" min="10" max="30" step="0.5" value="16"></label>
-      </fieldset>
-      <div class="live">
-        <label>Pen thickness <output data-for="pen">0.50</output><input name="pen" type="range" min="0" max="1" step="0.05" value="0.5"></label>
-        <label>Ink<input name="colour" type="color" value="#1f3a8a"></label>
-        <label class="check"><input name="natural" type="checkbox" checked> Natural tilt and drift</label>
+  <section class="pane" id="pane-envelope" role="tabpanel" aria-labelledby="tab-envelope" hidden>
+    <form class="pane-form" id="env-form">
+      <div class="controls">
+        <p class="lede">One envelope, addressed by hand and laid out the way Royal Mail asks.</p>
+        <div class="group">
+          <label>Name<input name="name" required value="Mrs Helen Carter" autocomplete="off"></label>
+          <label>Address line 1<input name="a1" required value="27 Marine Parade" autocomplete="off"></label>
+          <label><span>Address line 2 <span class="opt">(optional)</span></span><input name="a2" autocomplete="off"></label>
+          <fieldset class="pair">
+            <label>Post town<input name="town" required value="Leigh-on-Sea" autocomplete="off"></label>
+            <label>Postcode<input name="postcode" required value="SS9 2NA" autocomplete="off"></label>
+          </fieldset>
+          <label>Envelope size
+            <select name="envelope">
+              <option value="DL">DL (220 × 110 mm)</option>
+              <option value="C5">C5 (229 × 162 mm)</option>
+              <option value="C6">C6 (162 × 114 mm)</option>
+            </select>
+          </label>
+          <div class="actions">
+            <button type="submit" class="primary">Write the address</button>
+            <button type="button" class="ghost again" hidden>Write another version</button>
+          </div>
+        </div>
+      </div>
+      <div class="desk">
+        <div class="toolbar look" data-look="env" role="group" aria-label="The look of the writing"></div>
+        <p class="stale" hidden><span class="why"></span> <button type="button" class="linkish rewrite">Write it again</button></p>
+        <div class="envelope" id="sheet-env">
+          <span class="stamp" aria-hidden="true"></span>
+          <div class="addr guide" role="img" aria-label="The address as it will be written"></div>
+        </div>
+        <p class="hint on-desk">The dashed area keeps clear of the stamp and Royal Mail's barcode strips. The post town and postcode go in capitals, with the postcode on its own last line.</p>
+        <div class="result" id="result-env"></div>
       </div>
       <input name="seed" type="hidden" value="0">
-      <div class="actions">
-        <button type="submit" class="primary">Write the address</button>
-        <button type="button" class="ghost" id="env-again">New variation</button>
-      </div>
-      <p class="hint">Post town and postcode are put in capitals, with the postcode on its own last line, as Royal Mail asks.</p>
+      <input name="spacing" type="hidden" value="1.5">
     </form>
-    <div class="desk" id="desk-env">
-      <div class="envelope" id="sheet-env"><span class="stamp" aria-hidden="true"></span><p class="empty">Fill in the address and press <b>Write the address</b>.</p></div>
-      <div class="result" id="result-env"></div>
-    </div>
   </section>
 
   <!-- MERGE -->
-  <section class="pane" id="pane-merge" hidden>
+  <section class="pane" id="pane-merge" role="tabpanel" aria-labelledby="tab-merge" hidden>
     <form class="controls" id="merge-form">
-      <label>Recipients (CSV)<input name="recipients" type="file" accept=".csv,text/csv" required></label>
-      <label>What to produce
-        <select name="mode">
-          <option value="DL">DL envelopes (addresses)</option>
-          <option value="C5">C5 envelopes (addresses)</option>
-          <option value="C6">C6 envelopes (addresses)</option>
-          <option value="letter">Handwritten note in a box</option>
-        </select>
-      </label>
-      <label class="note-only">Note text (use {{column}} for each recipient's details)
-        <textarea name="template" rows="4">Dear {{first_name}},
+      <p class="lede">An envelope or note for every recipient in a spreadsheet, as one PDF in the spreadsheet's order.</p>
+      <div class="group">
+        <label>What to produce
+          <select name="mode">
+            <option value="DL">DL envelopes</option>
+            <option value="C5">C5 envelopes</option>
+            <option value="C6">C6 envelopes</option>
+            <option value="letter">A handwritten note for each recipient</option>
+          </select>
+        </label>
+        <label>Recipients spreadsheet (CSV)<input name="recipients" type="file" accept=".csv,text/csv"></label>
+        <p class="hint">In Excel, choose File, Save As, then "CSV". Keep the header row. Presorted files stay in walk order.</p>
+        <div id="mapping" class="mapping" hidden></div>
+      </div>
+      <div class="group note-only" hidden>
+        <h2>The note</h2>
+        <label>Note text
+          <textarea name="template" rows="5">Dear {{first_name}},
 Thank you for your support.</textarea>
-      </label>
-      <fieldset class="pair note-only">
-        <label>Box width (mm)<input name="box_w" type="number" min="10" max="400" value="120"></label>
-        <label>Box height (mm)<input name="box_h" type="number" min="10" max="400" value="40"></label>
-      </fieldset>
-      <fieldset class="pair">
-        <label>Size (pt)<input name="size_pt" type="number" min="8" max="36" step="0.5" value="16"></label>
-        <label>Pen thickness<input name="pen" type="number" min="0" max="1" step="0.05" value="0.5"></label>
-      </fieldset>
-      <label>Ink<input name="colour" type="color" value="#1f3a8a"></label>
-      <label class="check"><input name="allow_flagged" type="checkbox"> Include pieces that failed the read-back check</label>
-      <div class="actions"><button type="submit" class="primary">Produce the mailing</button></div>
-      <p class="hint">Envelope CSVs need columns <code>name</code>, <code>address1</code> (optional <code>address2</code>, <code>address3</code>), <code>town</code>, <code>postcode</code>. Output keeps the CSV's order, so presorted files stay in walk order.</p>
+        </label>
+        <div class="chips" id="column-chips" hidden></div>
+        <p class="hint">Put a column name in double curly brackets, like {{first_name}}, wherever each recipient's details go.</p>
+        <fieldset class="pair">
+          <legend>Box size</legend>
+          <label>Width (mm)<input name="box_w" type="number" min="10" max="400" value="120"></label>
+          <label>Height (mm)<input name="box_h" type="number" min="10" max="400" value="40"></label>
+        </fieldset>
+      </div>
+      <div class="group">
+        <h2>Look</h2>
+        <div class="look stacked" data-look="merge"></div>
+      </div>
+      <div class="group">
+        <label class="check"><input name="allow_flagged" type="checkbox"> Include pieces with a line that fails the spelling check</label>
+        <div class="actions">
+          <button type="button" class="ghost" id="merge-test" disabled>Try the first 3</button>
+          <button type="submit" class="primary" id="merge-run" disabled>Produce the mailing</button>
+        </div>
+        <p class="hint">A trial of the first 3 shows the real output and how long the whole run will take.</p>
+      </div>
     </form>
-    <div class="desk report" id="desk-merge">
-      <div class="sheet slim" id="merge-status"><p class="empty">Each piece is written fresh, so no two are identical. Expect roughly 5–10 seconds per envelope on this computer.</p></div>
+    <div class="desk">
+      <div class="sheet slim" id="merge-status" hidden></div>
+      <div class="sheet slim" id="merge-check">
+        <p class="empty">Choose a spreadsheet of recipients. You'll see exactly what will be written, and any problems, before anything is produced.</p>
+      </div>
     </div>
   </section>
 
-  <!-- PEOPLE -->
-  <section class="pane" id="pane-people" hidden>
+  <!-- FONTS -->
+  <section class="pane" id="pane-fonts" role="tabpanel" aria-labelledby="tab-fonts" hidden>
     <div class="controls">
-      <h2>Candidates</h2>
-      <ul id="people-list" class="people"></ul>
+      <h2>Your handwriting fonts</h2>
+      <ul id="font-list" class="people"></ul>
     </div>
-    <div class="desk forms">
-      <form class="sheet slim stack" id="form-download">
-        <h2>1. Print a sample form</h2>
-        <p>The candidate copies twelve short lines (about ten minutes) and signs the consent statement.</p>
-        <label>Candidate's name<input name="name" required></label>
-        <label>Local place names (optional)<input name="local_words" placeholder="Leigh-on-Sea, Chalkwell, Belfairs"></label>
-        <button class="primary" type="submit">Download the form</button>
-      </form>
-      <form class="sheet slim stack" id="form-upload">
-        <h2>2. Add a candidate</h2>
-        <div class="seg" role="radiogroup" aria-label="Source">
-          <label><input type="radio" name="source" value="form" checked> From the filled-in form</label>
-          <label><input type="radio" name="source" value="letter"> From a letter they wrote</label>
+    <div class="desk">
+      <form class="sheet slim stack" id="add-form">
+        <h2>Make a new font</h2>
+        <label>Font name<input name="name" required autocomplete="off" placeholder="For example, Lauren's handwriting"></label>
+        <fieldset class="choice">
+          <legend>Where will the handwriting come from?</legend>
+          <label class="option"><input type="radio" name="source" value="form" checked>
+            <span><b>A sample sheet</b>Someone copies twelve short lines onto a printed sheet, which takes about ten minutes. This gives the best likeness.</span></label>
+          <label class="option"><input type="radio" name="source" value="letter">
+            <span><b>A letter they've already written</b>Upload a scan (PDF). Each line is read automatically, and you correct anything it gets wrong.</span></label>
+        </fieldset>
+
+        <div class="step src-form">
+          <h3><span class="n">1</span>Print the sample sheet</h3>
+          <label><span>Local place names <span class="opt">(optional)</span></span><input name="local_words" placeholder="Leigh-on-Sea, Chalkwell, Belfairs" autocomplete="off"></label>
+          <p class="hint">One line of the sheet asks for these, so local names come out in their own hand.</p>
+          <div class="actions"><button type="button" class="ghost" id="download-form">Download the sample sheet</button></div>
         </div>
-        <fieldset class="pair">
-          <label>Short id<input name="slug" required pattern="[a-z0-9][a-z0-9-]*" placeholder="jane-smith"></label>
-          <label>Full name<input name="name" required></label>
-        </fieldset>
-        <label class="src-form">Photo or scan of the form<input name="image" type="file" accept="image/*"></label>
-        <label class="src-form">Local place names used on the form<input name="local_words"></label>
-        <label class="src-letter" hidden>Scanned letter (PDF)<input name="pdf" type="file" accept="application/pdf"></label>
-        <label class="src-letter" hidden>The letter's text, one handwritten line per row
-          <textarea name="transcript" rows="6"></textarea></label>
-        <label class="src-letter" hidden>Lines to skip (signature, footer), counted from 0<input name="exclude" placeholder="31 32 33"></label>
-        <fieldset class="pair">
-          <label>Consent given by<input name="consent_by" required></label>
-          <label>Date<input name="consent_date" type="date" required></label>
-        </fieldset>
-        <label>Proof of consent (signed form, email…)<input name="evidence" type="file" required></label>
-        <label class="check"><input name="force" type="checkbox"> Replace existing candidate with this id</label>
-        <button class="primary" type="submit">Add candidate</button>
-        <p class="msg" id="upload-msg" role="status"></p>
+        <div class="step src-form">
+          <h3><span class="n">2</span>Photograph or scan the filled-in sheet</h3>
+          <input name="image" type="file" accept="image/*" aria-label="Photo or scan of the filled-in sheet">
+          <p class="hint">The whole page, flat and well lit, with all four corner squares showing.</p>
+        </div>
+        <div class="step src-letter" hidden>
+          <h3><span class="n">1</span>Choose the scanned letter</h3>
+          <input name="pdf" type="file" accept="application/pdf" aria-label="Scanned letter (PDF)">
+        </div>
+        <div class="step src-letter" hidden>
+          <h3><span class="n">2</span>Check what each line says</h3>
+          <div id="letter-lines"><p class="hint">Choose the letter first. Each line of handwriting in it appears here, already read for you to check.</p></div>
+        </div>
+        <label class="check" id="replace" hidden><input name="force" type="checkbox"> <span></span></label>
+        <div class="actions"><button class="primary" type="submit">Make the font</button></div>
+        <p class="msg" role="status"></p>
       </form>
     </div>
   </section>
