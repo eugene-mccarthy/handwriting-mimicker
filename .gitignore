@@ -1,0 +1,14 @@
+﻿.venv/
+.tools/
+.models/
+.uv-cache/
+.spike-cache/
+spike-results/
+data/
+PRINT_*.pdf
+__pycache__/
+*.pyc
+.pytest_cache/
+out/
+docs/gate/*.png
+.superpowers/
