@@ -1,52 +1,49 @@
 {
- "batch_size": 16,
+ "batch_size": 8,
+ "reader_batch": 8,
  "profiles": {
   "belfairs": {
    "lines": 24,
-   "seconds": 1274.2,
-   "lines_per_second": 0.019,
-   "first_attempt_ok": 12,
+   "seconds": 33.8,
+   "lines_per_second": 0.711,
+   "first_attempt_ok": 9,
    "flagged": [
-    "Dear Helen,",
     "SS9 2NA",
-    "Flat 3, 118 London Road",
     "SS0 7JE",
-    "on Thursday. Please get in touch any time.",
-    "Dear Priya and Sam,",
     "Mr & Mrs Jones",
     "4 Chalkwell Avenue",
-    "With best wishes,",
     "Dear Mr Whitfield,"
    ],
-   "residual_error_rate": 0.417,
+   "residual_error_rate": 0.208,
    "usable_references": 53
   },
   "chalkwell": {
    "lines": 24,
-   "seconds": 843.0,
-   "lines_per_second": 0.028,
-   "first_attempt_ok": 0,
+   "seconds": 34.5,
+   "lines_per_second": 0.695,
+   "first_attempt_ok": 10,
    "flagged": [
     "Dear Helen,",
+    "27 Marine Parade",
+    "LEIGH-ON-SEA",
     "SS9 2NA",
-    "SS0 7JE",
-    "Dear Priya and Sam,",
-    "Mr & Mrs Jones",
+    "Mr David Okafor",
+    "Flat 3, 118 London Road",
+    "on Thursday. Please get in touch any time.",
     "4 Chalkwell Avenue",
-    "SS1 2EF",
+    "SOUTHEND-ON-SEA",
     "With best wishes,",
-    "52a Leigh Hill",
+    "Ms Aoife Brennan",
     "SS9 1AP",
-    "Thanks again for your support.",
     "Dear Mr Whitfield,"
    ],
-   "residual_error_rate": 0.5,
+   "residual_error_rate": 0.542,
    "usable_references": 31
   }
  },
  "gate": {
-  "lines_per_second_min": 0.019,
-  "residual_error_max": 0.5,
+  "lines_per_second_min": 0.695,
+  "residual_error_max": 0.542,
   "pass": false
  }
 }

@@ -1,0 +1,41 @@
+{
+ "batch_size": 16,
+ "reader_batch": 8,
+ "profiles": {
+  "belfairs": {
+   "lines": 24,
+   "seconds": 241.9,
+   "lines_per_second": 0.099,
+   "first_attempt_ok": 13,
+   "flagged": [
+    "SS9 2NA",
+    "SS0 7JE",
+    "Mr & Mrs Jones",
+    "4 Chalkwell Avenue"
+   ],
+   "residual_error_rate": 0.167,
+   "usable_references": 53
+  },
+  "chalkwell": {
+   "lines": 24,
+   "seconds": 390.2,
+   "lines_per_second": 0.062,
+   "first_attempt_ok": 2,
+   "flagged": [
+    "Dear Helen,",
+    "SS9 2NA",
+    "SS0 7JE",
+    "With best wishes,",
+    "SS9 1AP",
+    "Dear Mr Whitfield,"
+   ],
+   "residual_error_rate": 0.25,
+   "usable_references": 31
+  }
+ },
+ "gate": {
+  "lines_per_second_min": 0.062,
+  "residual_error_max": 0.25,
+  "pass": false
+ }
+}

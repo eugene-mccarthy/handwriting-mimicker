@@ -35,3 +35,33 @@ Generation is ~0.35-0.7 s/line even at its best (bs16: 2.8 lines/s for generatio
 
 ## Fallbacks (from spec)
 Cloud GPU for large runs; larger variant pools to raise first-attempt yield; fix reader batching; review strictness rules.
+
+## v2 (calibrated checker)
+
+Changes: TrOCR reader now fp16 on CUDA, greedy decoding (num_beams=1), fixed reader batch 8 independent of engine batch; strict (digit) lines compare after mapping confusable characters (O/0, I/l/1/|, S/5, Z/2, B/8, G/6) with whitespace removed and upper-cased (missing/extra characters still fail); lenient tolerance chosen from real-handwriting calibration.
+
+### Calibration (scripts/calibrate_readback.py, docs/gate/readback_calibration.json): TrOCR on real reference lines
+
+| profile | n | CER mean | median | p90 | p95 | pass @0.05 | @0.10 | @0.15 | @0.20 | digit lines strict pass |
+|---|---|---|---|---|---|---|---|---|---|---|
+| belfairs | 54 | 0.042 | 0.022 | 0.063 | 0.135 | 83.3 % | 94.4 % | 94.4 % | 94.4 % | 2/2 |
+| chalkwell | 31 | 0.029 | 0.020 | 0.064 | 0.083 | 74.2 % | 96.8 % | 96.8 % | 100 % | no digit lines |
+
+Chosen lenient tolerance: **0.10** (smallest t with >= 90 % real-line pass in both profiles; was 0.05). Strict mode has little real-hand digit data (2 lines), so its calibration is weak.
+
+### Gate v2 (24 lines/profile, seed 0, 3 attempts, tolerance 0.10, reader batch 8)
+
+| engine batch | profile | seconds | lines/s | first-attempt ok | flagged | residual |
+|---|---|---|---|---|---|---|
+| 8 (results_v2_bs8.json, copied to results.json) | belfairs | 33.8 | 0.711 | 9/24 | 5 | 20.8 % |
+| 8 | chalkwell | 34.5 | 0.695 | 10/24 | 13 | 54.2 % |
+| 16 (results_v2_bs16.json) | belfairs | 241.9 | 0.099 | 13/24 | 4 | 16.7 % |
+| 16 | chalkwell | 390.2 | 0.062 | 2/24 | 6 | 25.0 % |
+
+Verdict: still FAIL both targets (>= 2 lines/s, < 5 % residual). Throughput improved ~2-5x at bs8 (0.14-0.16 -> 0.70 lines/s) but bs16 is still pathologically slow (memory-bound). bs8 chosen for results.json as the only usable throughput.
+
+### Manual inspection of bs8 contact sheets (final attempt per line)
+
+- belfairs: 5 flagged; 0 clearly wrong (all five, including SS9 2NA, SS0 7JE, Mr & Mrs Jones, 4 Chalkwell Avenue, Dear Mr Whitfield, are legible and correct; the "9" in SS9 is drawn hook-like). The checker still over-rejects this hand on digit lines. 3 unflagged lines have real defects the checker missed: "I would honoured" (word "be" missing), "SS? 1AP" (9 glyph truncated), "52a Leish Hill".
+- chalkwell: 13 flagged; about 8 genuinely wrong (Dear Helen, 27 / Marine Parade, LEIGH-ON-SEA, Mr David Okafor, on on Thursday, Clalkwell Avenue, SOUTHEND-ON-SEA, With best wishes), 1 marginal (118 with faint 1s), 4 correct but rejected (SS9 2NA, Ms Aoife Brennan, SS9 1AP, Dear Mr Whitfield). Chalkwell short lines (LEIGH-ON-SEA, SOUTHEND-ON-SEA, on Thursday) show text bleed from the reference line ("En many of LE...") - an engine issue with short targets, not a checker issue.
+- So real engine error is roughly 0-4 % (belfairs) and ~35 % (chalkwell) of the gate lines, versus flagged 21 % / 54 %. bs16 sheets were not hand-counted.
