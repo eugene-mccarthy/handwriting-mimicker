@@ -34,14 +34,34 @@ _CONFUSABLE = str.maketrans({
 })
 
 
+_PUNCT = ".,;:!?"
+_EDGE = ".,;:!?'\""
+
+
+def _tidy(s: str) -> str:
+    """Remove whitespace immediately before punctuation (recognisers often emit 'word .')."""
+    return re.sub(rf"\s+(?=[{re.escape(_PUNCT)}])", "", s)
+
+
+def _strip_edges(target: str, read: str) -> str:
+    """Drop leading/trailing punctuation from the read text where the target has none at that end."""
+    t, r = target.strip(), read.strip()
+    if t and t[0] not in _EDGE:
+        r = r.lstrip(_EDGE + " ")
+    if t and t[-1] not in _EDGE:
+        r = r.rstrip(_EDGE + " ")
+    return r
+
+
 def _strict_key(s: str) -> str:
     """Whitespace removed, upper-cased, visually confusable characters mapped to one class."""
     return re.sub(r"\s+", "", s).upper().translate(_CONFUSABLE)
 
 
 def matches(target: str, read: str, strict: bool, tolerance: float = 0.10) -> bool:
+    target, read = _tidy(target), _tidy(read)
     if strict:
-        return _strict_key(target) == _strict_key(read)
+        return _strict_key(target) == _strict_key(_strip_edges(target, read))
     norm = lambda s: " ".join(s.split()).lower()  # noqa: E731
     return cer(norm(target), norm(read)) <= tolerance
 

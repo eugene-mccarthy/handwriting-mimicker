@@ -28,6 +28,14 @@ def test_strict_confusable_characters():
     assert not matches("SS9 2NA", "SS9 3NA", strict=True)
 
 
+def test_punctuation_and_spacing():
+    assert matches("letter.", "letter .", False)
+    assert matches("SS9 2NA", "SS9 2NA.", True)
+    assert matches("SS9 2NA", ". 559 2NA.", True)
+    assert not matches("SS9 2NA", "SSG 2NA", True)
+    assert not matches("SS9 2NA", "SS 2NA", True)
+
+
 def test_default_tolerance_is_calibrated():
     import inspect
 
