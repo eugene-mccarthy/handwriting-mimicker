@@ -24,6 +24,8 @@ def to_png(block: Block, colour: str, dpi: int = 300) -> Image.Image:
     w, h = round(block.width_mm * k), round(block.height_mm * k)
     acc = np.zeros((h, w), bool)
     for p in block.polygons:
+        if len(p) < 3:
+            continue
         layer = Image.new("L", (w, h), 0)
         ImageDraw.Draw(layer).polygon([tuple(pt) for pt in p * k], fill=255)
         acc ^= np.asarray(layer) > 0
@@ -37,6 +39,8 @@ def to_png(block: Block, colour: str, dpi: int = 300) -> Image.Image:
 def _draw(c: canvas.Canvas, block: Block, x_mm: float, y_mm: float, page_h_mm: float) -> None:
     path = c.beginPath()
     for p in block.polygons:
+        if len(p) < 3:
+            continue
         pts = [((x_mm + x) * mm, (page_h_mm - (y_mm + y)) * mm) for x, y in p]
         path.moveTo(*pts[0])
         for pt in pts[1:]:
@@ -57,9 +61,8 @@ def to_pdf(placements: list[tuple[Block, float, float]], path: Path, page_w_mm: 
     overlay = PdfReader(io.BytesIO(buf.getvalue())).pages[0]
     writer = PdfWriter()
     if background:
-        page = PdfReader(str(background)).pages[0]
+        page = writer.add_page(PdfReader(str(background)).pages[0])
         page.merge_page(overlay)
-        writer.add_page(page)
     else:
         writer.add_page(overlay)
     with open(path, "wb") as f:
