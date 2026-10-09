@@ -31,3 +31,18 @@ def test_consent_required(tmp_path):
     p = StyleProfile.create("x", "X", tmp_path)
     with pytest.raises(ConsentMissing):
         p.require_consent()
+
+
+def test_create_refuses_overwrite(tmp_path):
+    StyleProfile.create("a", "A", tmp_path).save()
+    with pytest.raises(FileExistsError):
+        StyleProfile.create("a", "A", tmp_path)
+    StyleProfile.create("a", "A", tmp_path, overwrite=True)
+
+
+def test_attach_consent_copies_evidence(tmp_path):
+    ev = tmp_path / "signed.pdf"
+    ev.write_bytes(b"x")
+    p = StyleProfile.create("a", "A", tmp_path / "profiles")
+    c = p.attach_consent("A", "2026-10-09", ev)
+    assert c.evidence == "consent/signed.pdf" and (p.root / c.evidence).read_bytes() == b"x"

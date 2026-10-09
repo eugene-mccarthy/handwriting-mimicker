@@ -12,16 +12,18 @@ In the commands below, `uv run hwmimic` can be replaced with `./.tools/uv.exe ru
 
 ## Typical use
     uv run hwmimic form --name "Jane Doe" --out jane_form.pdf --local-words "Leigh-on-Sea, Chalkwell"
-    uv run hwmimic profile-from-form jane --image jane_photo.jpg --name "Jane Doe" --consent-by "Jane Doe" --consent-date 2026-10-09
+    uv run hwmimic profile-from-form jane --image jane_photo.jpg --name "Jane Doe" --consent-by "Jane Doe" --consent-date 2026-10-09 --consent-evidence jane_signed_form.pdf
     uv run hwmimic score jane
     uv run hwmimic write --profile jane --text "Dear Helen," --box 100x20 --size 16 --out dear_helen.svg
+
+`--consent-evidence` is required: the file (e.g. the signed form scan) is copied into `<profile>/consent/`. Profile commands refuse to overwrite an existing profile unless `--force` is given.
 
 `write` accepts `--out` ending in `.svg`, `.png` or `.pdf`.
 
 ### Building a profile from an existing letter
 If you already have a scanned letter in the candidate's hand, build the profile from it with `profile-from-pdf`. Supply a JSON file holding a list of the line texts, in reading order:
 
-    uv run hwmimic profile-from-pdf jane --pdf jane_letter.pdf --transcripts jane_lines.json --name "Jane Doe" --consent-by "Jane Doe" --consent-date 2026-10-09
+    uv run hwmimic profile-from-pdf jane --pdf jane_letter.pdf --transcripts jane_lines.json --name "Jane Doe" --consent-by "Jane Doe" --consent-date 2026-10-09 --consent-evidence jane_signed_form.pdf
 
 Use `--exclude 31,32` to skip segmented line numbers that are not handwriting (for example, a printed header).
 

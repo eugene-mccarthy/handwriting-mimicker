@@ -16,7 +16,7 @@ from hwmimic.config import PROJECT_ROOT, data_dir
 from hwmimic.engine.emuru import EmuruEngine
 from hwmimic.engine.generator import Generator, LineRequest, score_references
 from hwmimic.engine.readback import TrOCRReader
-from hwmimic.profile import Consent, StyleProfile
+from hwmimic.profile import StyleProfile
 
 GATE_LINES = [
     "Dear Helen,", "Mrs Helen Carter", "27 Marine Parade", "LEIGH-ON-SEA", "SS9 2NA",
@@ -28,15 +28,18 @@ GATE_LINES = [
 
 
 def ensure_profiles() -> list[StyleProfile]:
+    """Benchmark profiles from published sample letters. They carry NO consent record (consent=None) and are
+    named gate-*, so `hwmimic write` refuses them (exit 3); the gate drives Generator directly."""
     fx = json.loads((PROJECT_ROOT / "tests/fixtures/sample_letters.json").read_text(encoding="utf-8"))
     root = data_dir() / "profiles"
     out = []
-    for slug, f in fx.items():
+    for key, f in fx.items():
+        slug = f"gate-{key}"
         if (root / slug / "profile.json").exists():
             out.append(StyleProfile.load(root / slug))
             continue
         out.append(profile_from_pdf(slug, f["name"], PROJECT_ROOT / f["pdf"], f["lines"], f["exclude"],
-                                    Consent(f["name"], "published letter", "gate benchmark"), root))
+                                    None, root))
     return out
 
 

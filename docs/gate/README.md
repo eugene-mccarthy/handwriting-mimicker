@@ -1,6 +1,6 @@
 # Phase-0 GPU gate results
 
-Date: 2026-10-09. GPU: RTX 2060 6 GB (Windows, no WSL2). 24 gate lines per profile, seed 0, max 3 attempts, tolerance 0.05.
+Date: 2026-10-09. GPU: RTX 2060 6 GB (Windows, no WSL2). 24 gate lines per profile, seed 0, max 3 attempts, tolerance 0.10 (v2, calibrated; v1 used 0.05).
 Targets: >= 2 lines/s, < 5 % residual (flagged) lines.
 
 ## v1 verdict (uncalibrated checker; superseded, see "v2 (calibrated checker)" below): FAIL on both targets (throughput ~15x-100x short, residual error ~10x over)
@@ -68,3 +68,9 @@ Verdict: still FAIL both targets (>= 2 lines/s, < 5 % residual). Throughput at b
 
 ### Caveat on the 0.10 tolerance
 0.10 was chosen for recall on real reference lines only (>= 90 % of genuine handwriting passes). It trades false rejects for missed defects: e.g. "I would honoured to have your vote" (missing "be") passes at CER 0.079. It is now the global default (`matches` and `Generator`), so it also applies to print runs; a missed word on a 40-character line can ship. Tighten it, or add a word-level check, before production use.
+
+## Gate profiles and consent
+`scripts/gate.py` builds its benchmark profiles as `gate-belfairs` and `gate-chalkwell` with NO consent record, so
+`hwmimic write --profile gate-belfairs` is refused (exit 3). Earlier runs created `data/profiles/belfairs` and
+`data/profiles/chalkwell` with a placeholder consent record; the gate no longer creates or uses them. Delete those two
+folders yourself (they are not removed automatically) so they cannot be used to write real mail.

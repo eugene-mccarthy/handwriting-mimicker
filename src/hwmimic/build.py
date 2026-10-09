@@ -10,31 +10,44 @@ from hwmimic.intake.pdf import pdf_page_images
 from hwmimic.intake.segment import segment_lines
 from hwmimic.profile import Consent, StyleProfile
 
+MIN_FORM_ROWS = 6
+
+
+def _set_consent(profile: StyleProfile, consent: Consent | None, evidence_src: Path | None) -> None:
+    if consent is not None and evidence_src is not None:
+        profile.attach_consent(consent.given_by, consent.date, evidence_src)
+    else:
+        profile.consent = consent
+
 
 def profile_from_pdf(slug: str, name: str, pdf: Path, texts: list[str], exclude: list[int],
-                     consent: Consent | None, root_dir: Path) -> StyleProfile:
+                     consent: Consent | None, root_dir: Path, overwrite: bool = False,
+                     evidence_src: Path | None = None) -> StyleProfile:
     crops = [c for page in pdf_page_images(pdf) for c in segment_lines(page)]
     crops = [c for i, c in enumerate(crops) if i not in set(exclude)]
     if len(crops) != len(texts):
         raise ValueError(f"{len(crops)} lines found but {len(texts)} transcripts given")
-    profile = StyleProfile.create(slug, name, root_dir)
+    profile = StyleProfile.create(slug, name, root_dir, overwrite)
     for crop, text in zip(crops, texts):
         profile.add_line(text, trim(crop.image))
-    profile.consent = consent
+    _set_consent(profile, consent, evidence_src)
     profile.compute_metrics()
     profile.save()
     return profile
 
 
 def profile_from_form(slug: str, name: str, image_path: Path, prompts: list[str], consent: Consent | None,
-                      root_dir: Path) -> StyleProfile:
+                      root_dir: Path, overwrite: bool = False, evidence_src: Path | None = None) -> StyleProfile:
     rgb = np.asarray(Image.open(image_path).convert("RGB"))
     rows = extract_rows(remove_guides(rectify_form(rgb)))
-    profile = StyleProfile.create(slug, name, root_dir)
-    for text, img in zip(prompts, rows):
-        if img is not None:
-            profile.add_line(text, img)
-    profile.consent = consent
+    written = [(t, img) for t, img in zip(prompts, rows) if img is not None]
+    if len(written) < MIN_FORM_ROWS:
+        raise ValueError(f"only {len(written)} written rows found (need at least {MIN_FORM_ROWS}); "
+                         "check the photo shows the whole form and the rows are filled in")
+    profile = StyleProfile.create(slug, name, root_dir, overwrite)
+    for text, img in written:
+        profile.add_line(text, img)
+    _set_consent(profile, consent, evidence_src)
     profile.compute_metrics()
     profile.save()
     return profile

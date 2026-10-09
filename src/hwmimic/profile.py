@@ -1,5 +1,6 @@
 """A candidate's style profile: their line images + text, consent, metrics."""
 import json
+import shutil
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -39,10 +40,23 @@ class StyleProfile:
     metrics: dict = field(default_factory=dict)
 
     @classmethod
-    def create(cls, slug: str, name: str, root_dir: Path) -> "StyleProfile":
+    def create(cls, slug: str, name: str, root_dir: Path, overwrite: bool = False) -> "StyleProfile":
         root = Path(root_dir) / slug
+        if (root / "profile.json").exists() and not overwrite:
+            raise FileExistsError(f"profile '{slug}' already exists (use --force to replace it)")
         (root / "lines").mkdir(parents=True, exist_ok=True)
         return cls(slug, name, root)
+
+    def attach_consent(self, given_by: str, date: str, evidence_src: Path) -> Consent:
+        """Copy the consent evidence file into the profile and record its relative path."""
+        src = Path(evidence_src)
+        if not src.is_file():
+            raise FileNotFoundError(f"consent evidence not found: {src}")
+        dest = self.root / "consent"
+        dest.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, dest / src.name)
+        self.consent = Consent(given_by, date, f"consent/{src.name}")
+        return self.consent
 
     def add_line(self, text: str, image: np.ndarray) -> LineSample:
         sid = f"l{len(self.lines):03d}"
