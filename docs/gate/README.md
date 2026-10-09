@@ -3,11 +3,11 @@
 Date: 2026-10-09. GPU: RTX 2060 6 GB (Windows, no WSL2). 24 gate lines per profile, seed 0, max 3 attempts, tolerance 0.05.
 Targets: >= 2 lines/s, < 5 % residual (flagged) lines.
 
-## Verdict: FAIL on both targets (throughput ~15x-100x short, residual error ~10x over)
+## v1 verdict (uncalibrated checker; superseded, see "v2 (calibrated checker)" below): FAIL on both targets (throughput ~15x-100x short, residual error ~10x over)
 
 | batch | profile | seconds | lines/s | first-attempt ok | flagged | residual |
 |---|---|---|---|---|---|---|
-| 16 (results.json) | belfairs | 1274.2 | 0.019 | 12/24 | 10 | 41.7 % |
+| 16 (results_bs16.json) | belfairs | 1274.2 | 0.019 | 12/24 | 10 | 41.7 % |
 | 16 | chalkwell | 843.0 | 0.028 | 0/24 | 12 | 50.0 % |
 | 8 (results_bs8.json) | belfairs | 149.1 | 0.161 | 8/24 | 11 | 45.8 % |
 | 8 | chalkwell | 175.1 | 0.137 | 3/24 | 12 | 50.0 % |
@@ -58,10 +58,13 @@ Chosen lenient tolerance: **0.10** (smallest t with >= 90 % real-line pass in bo
 | 16 (results_v2_bs16.json) | belfairs | 241.9 | 0.099 | 13/24 | 4 | 16.7 % |
 | 16 | chalkwell | 390.2 | 0.062 | 2/24 | 6 | 25.0 % |
 
-Verdict: still FAIL both targets (>= 2 lines/s, < 5 % residual). Throughput improved ~2-5x at bs8 (0.14-0.16 -> 0.70 lines/s) but bs16 is still pathologically slow (memory-bound). bs8 chosen for results.json as the only usable throughput.
+Verdict: still FAIL both targets (>= 2 lines/s, < 5 % residual). Throughput at bs8 improved ~4.4-5.1x over v1 bs8 (0.16/0.14 -> 0.71/0.70 lines/s) and ~2x over the best v1 result (0.34 lines/s at bs4) but bs16 is still pathologically slow (memory-bound). bs8 chosen for results.json as the only usable throughput.
 
 ### Manual inspection of bs8 contact sheets (final attempt per line)
 
 - belfairs: 5 flagged; 0 clearly wrong (all five, including SS9 2NA, SS0 7JE, Mr & Mrs Jones, 4 Chalkwell Avenue, Dear Mr Whitfield, are legible and correct; the "9" in SS9 is drawn hook-like). The checker still over-rejects this hand on digit lines. 3 unflagged lines have real defects the checker missed: "I would honoured" (word "be" missing), "SS? 1AP" (9 glyph truncated), "52a Leish Hill".
 - chalkwell: 13 flagged; about 8 genuinely wrong (Dear Helen, 27 / Marine Parade, LEIGH-ON-SEA, Mr David Okafor, on on Thursday, Clalkwell Avenue, SOUTHEND-ON-SEA, With best wishes), 1 marginal (118 with faint 1s), 4 correct but rejected (SS9 2NA, Ms Aoife Brennan, SS9 1AP, Dear Mr Whitfield). Chalkwell short lines (LEIGH-ON-SEA, SOUTHEND-ON-SEA, on Thursday) show text bleed from the reference line ("En many of LE...") - an engine issue with short targets, not a checker issue.
-- So real engine error is roughly 0-4 % (belfairs) and ~35 % (chalkwell) of the gate lines, versus flagged 21 % / 54 %. bs16 sheets were not hand-counted.
+- Real engine error (genuinely wrong lines / all 24, counting flagged-wrong plus defects the checker let through): belfairs ~3/24 = 12.5 % (0 flagged-wrong + "I would honoured", "SS? 1AP", "52a Leish Hill"); chalkwell ~8-9/24 = 33-38 % (8 wrong + 1 marginal among flagged; no further missed defects visible on its sheet). Flagged rates were 20.8 % and 54.2 %. Both are far above the 5 % target.
+
+### Caveat on the 0.10 tolerance
+0.10 was chosen for recall on real reference lines only (>= 90 % of genuine handwriting passes). It trades false rejects for missed defects: e.g. "I would honoured to have your vote" (missing "be") passes at CER 0.079. It is now the global default (`matches` and `Generator`), so it also applies to print runs; a missed word on a 40-character line can ship. Tighten it, or add a word-level check, before production use.

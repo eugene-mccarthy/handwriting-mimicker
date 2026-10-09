@@ -1,7 +1,7 @@
 """Phase-0 gate: throughput and residual error rate of Emuru + read-back on this GPU.
 
-Usage: uv run python scripts/gate.py [--batch-size 16] [--lines 40]
-Writes docs/gate/results.json and a contact sheet PNG per profile.
+Usage: uv run python scripts/gate.py [--batch-size 16] [--reader-batch 8] [--lines 40] [--out results.json]
+Writes docs/gate/<out> (default results.json) and a contact sheet PNG per profile named <profile>_<out stem>_contact.png.
 """
 import argparse
 import json
