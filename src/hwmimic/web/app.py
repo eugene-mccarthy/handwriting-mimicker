@@ -31,7 +31,8 @@ from hwmimic.imaging import resize_to_height, trim
 from hwmimic.intake.form_photo import FormNotFound
 from hwmimic.intake.pdf import pdf_page_images
 from hwmimic.intake.segment import segment_lines
-from hwmimic.layout import Style, TextBox, chars_per_line, format_address, layout_block, wrap_text
+from hwmimic.layout import (Style, TextBox, chars_per_line, format_address, layout_block, line_width_mm,
+                            wrap_text)
 from hwmimic.profile import StyleProfile
 from hwmimic.web import recipients as rcp
 from hwmimic.web.jobs import Job, JobRunner
@@ -108,18 +109,41 @@ def font_id(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", plain).strip("-")[:40].strip("-") or "font"
 
 
+MERGE_CHUNK = 8  # pieces written together; ~4 address lines each fills a 32-line batch
+
+
 def write_fitted(gen: Generator, profile: StyleProfile, text: str, box_w: float, style: Style, seed: int):
-    """Wrap, write and check; if the writer's hand comes out wider than estimated,
-    re-wrap to the measured width and write again (at most twice more)."""
-    max_chars = chars_per_line(box_w, style.size_pt, profile.metrics)
-    for _ in range(3):
-        lines = [t for t in wrap_text(text, max_chars) if t]
-        results = gen.generate_lines(profile, [LineRequest(t) for t in lines], seed)
-        widest = max(layout_block([r.image], TextBox(1e6, 1e6), style, seed).content_width() for r in results)
-        if widest <= box_w or max_chars <= 8:
+    return write_fitted_many(gen, profile, [text], box_w, style, seed)[0]
+
+
+def write_fitted_many(gen: Generator, profile: StyleProfile, texts: list[str], box_w: float, style: Style,
+                      seed: int):
+    """Wrap, write and check several texts in shared GPU batches. Any text whose hand comes
+    out wider than estimated is re-wrapped to the measured width and written again (at most
+    twice more); texts that fitted are kept."""
+    max_chars = [chars_per_line(box_w, style.size_pt, profile.metrics)] * len(texts)
+    out: list = [None] * len(texts)
+    todo = list(range(len(texts)))
+    for attempt in range(3):
+        reqs, owner = [], []
+        for i in todo:
+            for t in wrap_text(texts[i], max_chars[i]):
+                if t:
+                    reqs.append(LineRequest(t))
+                    owner.append(i)
+        results = gen.generate_lines(profile, reqs, seed + attempt) if reqs else []
+        still = []
+        for i in todo:
+            mine = [r for r, o in zip(results, owner) if o == i]
+            widest = max((line_width_mm(r.image, style) for r in mine), default=0.0)
+            out[i] = mine
+            if widest > box_w and max_chars[i] > 8 and attempt < 2:
+                max_chars[i] = max(8, int(max_chars[i] * box_w / widest * 0.95))
+                still.append(i)
+        todo = still
+        if not todo:
             break
-        max_chars = max(8, int(max_chars * box_w / widest * 0.95))
-    return results
+    return out
 
 
 def create_app(inline_jobs: bool = False) -> FastAPI:
@@ -347,18 +371,24 @@ def create_app(inline_jobs: bool = False) -> FastAPI:
         page = {"w": page_w, "h": page_h, "x": bx, "y": by, **({} if mode == "letter" else {"envelope": mode})}
         writer, manifest, done_pages, flagged_rows, previews = PdfWriter(), [], 0, [], []
         started, stopped = time.time(), False
+        written: dict[int, list] = {}
         for i, row in enumerate(rows):
-            if job.cancelled:
+            if job.cancelled and i not in written:  # pieces already written in this chunk are kept
                 stopped = True
                 manifest += [{"row": k + 1, "status": "not-written", "page": ""} for k in range(i, len(rows))]
                 break
             job.progress = i / len(rows)
-            job.message = f"Writing piece {i + 1} of {len(rows)}"
             text = rcp.piece_text(mode, template, mapping, row, headers)
             if not text.strip():
                 manifest.append({"row": i + 1, "status": "empty", "page": ""})
                 continue
-            results = write_fitted(gen, p, text, box.width_mm, s.style(), s.seed * 100003 + i)
+            if i not in written:  # write the next chunk of pieces together so the GPU batches stay full
+                chunk = list(range(i, min(i + MERGE_CHUNK, len(rows))))
+                job.message = f"Writing pieces {chunk[0] + 1}-{chunk[-1] + 1} of {len(rows)}"
+                texts = [rcp.piece_text(mode, template, mapping, rows[k], headers) for k in chunk]
+                written = dict(zip(chunk, write_fitted_many(gen, p, texts, box.width_mm, s.style(),
+                                                             s.seed * 100003 + i)))
+            results = written[i]
             flagged = [r for r in results if r.flagged]
             status = "flagged" if flagged else "ok"
             if flagged:

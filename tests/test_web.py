@@ -9,7 +9,7 @@ from pypdf import PdfReader
 
 from hwmimic import cli
 from hwmimic.profile import StyleProfile
-from hwmimic.web.app import create_app, envelope_box
+from hwmimic.web.app import MERGE_CHUNK, create_app, envelope_box
 
 
 class FakeEngine:
@@ -254,12 +254,14 @@ def test_merge_limit_writes_only_the_first_rows(client):
 
 
 def test_stopping_a_merge_keeps_the_finished_pieces(client):
-    csv_text = "name,address1,town,postcode\nAnn,1 High St,Leigh,SS9 1AA\nSTOP Bob,2 Low St,Leigh,SS9 1AB\nCat,3 Mid Rd,Leigh,SS9 1AC\n"
+    # Pieces are written MERGE_CHUNK at a time; Stop takes effect before the next chunk.
+    names = ["Ann", "STOP Bob"] + [f"P{k}" for k in range(MERGE_CHUNK)]
+    csv_text = "name,address1,town,postcode\n" + "".join(f"{n},{k} High St,Leigh,SS9 1AA\n" for k, n in enumerate(names))
     r = client.post("/api/merge", data={"profile": "jane", "mode": "DL"}, files={"recipients": ("r.csv", csv_text, "text/csv")}).json()
-    assert r["status"] == "done" and r["result"]["stopped"] and r["result"]["pages"] == 2
+    assert r["status"] == "done" and r["result"]["stopped"] and r["result"]["pages"] == MERGE_CHUNK
     assert "previews" not in r["result"]  # full runs don't carry on-screen previews
     manifest = client.get(f"/api/jobs/{r['id']}/manifest.csv").text.splitlines()
-    assert manifest[3].startswith("3,not-written")
+    assert manifest[MERGE_CHUNK + 1].startswith(f"{MERGE_CHUNK + 1},not-written")
     assert client.post(f"/api/jobs/{r['id']}/cancel").status_code == 409  # already finished
 
 
@@ -336,3 +338,15 @@ def test_write_fitted_rewraps_when_hand_is_wider_than_estimated(tmp_path):
     results = write_fitted(gen, p, text, 100, style, seed=0)
     widths = [layout_block([r.image], TextBox(1e6, 1e6), style, 0).content_width() for r in results]
     assert max(widths) <= 100
+
+
+def test_merge_chunks_keep_csv_order(client, monkeypatch):
+    from hwmimic.web import app as web_app
+    monkeypatch.setattr(web_app, "MERGE_CHUNK", 2)
+    names = ["Ann Lee", "Bob Day", "Cat Ng", "Dan Orr", "Eve Pym"]
+    csv_text = "name,address1,town,postcode\n" + "".join(f"{n},1 High St,Leigh,SS9 1AA\n" for n in names)
+    r = client.post("/api/merge", data={"profile": "jane", "mode": "DL", "settings": "{}"},
+                    files={"recipients": ("r.csv", csv_text, "text/csv")}).json()
+    assert r["status"] == "done" and r["result"]["pages"] == 5, r
+    pdf = PdfReader(io.BytesIO(client.get(f"/api/jobs/{r['id']}/mailing.pdf").content))
+    assert len(pdf.pages) == 5
