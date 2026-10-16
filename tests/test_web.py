@@ -212,6 +212,15 @@ def test_takes_reject_lines_and_takes_that_do_not_exist(client):
     assert client.post("/api/jobs/nope/lines/0/new-take").status_code == 409
 
 
+def test_a_long_line_fills_a_wide_box_in_one_line(client):
+    text = "It is with great regret that I write to tell you the whole of this news in one long line"
+    client.calls.clear()
+    jid = _write(client, text=text, box_w=400, box_h=40, size_pt=8)
+    r = client.post(f"/api/jobs/{jid}/render", json={"box_w": 400, "box_h": 40, "size_pt": 8}).json()
+    assert [l["text"] for l in r["lines"]] == [text] and r["flagged"] == 0
+    assert len(client.calls) == 2 and set(text.split()) == set(" ".join(client.calls).split())  # in pieces
+
+
 def test_render_says_where_each_line_is(client):
     jid = _write(client, text="Dear Helen,\nThank you\nfor reading", box_w=150, box_h=60)
     r = client.post(f"/api/jobs/{jid}/render", json={"box_w": 150, "box_h": 60}).json()

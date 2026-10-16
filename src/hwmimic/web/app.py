@@ -141,7 +141,7 @@ def write_fitted_many(gen: Generator, profile: StyleProfile, texts: list[str], b
         still = []
         for i in todo:
             mine = [r for r, o in zip(results, owner) if o == i]
-            widest = max((line_width_mm(r.image, style) for r in mine), default=0.0)
+            widest = max((line_width_mm(r.image, style, profile.metrics.get("body64")) for r in mine), default=0.0)
             out[i] = mine
             if widest > box_w and max_chars[i] > 8 and attempt < 2:
                 max_chars[i] = max(8, int(max_chars[i] * box_w / widest * 0.95))
@@ -228,7 +228,7 @@ def create_app(inline_jobs: bool = False) -> FastAPI:
     def _preview(job: Job, s: Settings) -> dict:
         imgs, meta = _load_lines(job)
         s = _fit_page(s, meta["page"])
-        block = layout_block(imgs, s.box(), s.style(), s.seed)
+        block = layout_block(imgs, s.box(), s.style(), s.seed, meta.get("body"))
         return {"svg": to_svg(block, s.colour), "overflow": block.overflow, "lines": meta["lines"],
                 "flagged": sum(l["flagged"] for l in meta["lines"]), "page": meta["page"],
                 "box": {"w": s.box_w, "h": s.box_h}, "line_boxes": block.line_boxes,
@@ -240,7 +240,8 @@ def create_app(inline_jobs: bool = False) -> FastAPI:
         job.message = "Writing and checking each line"
         results = write_fitted(Generator(engine, reader), profile, text, s.box_w, s.style(), s.seed)
         lines = [{"text": r.text, "take": 0, "takes": [_take(r)], **_take(r)} for r in results]
-        _save_takes(job, [[r.image] for r in results], {"profile": profile.slug, "lines": lines, "page": page})
+        meta = {"profile": profile.slug, "body": profile.metrics.get("body64"), "lines": lines, "page": page}
+        _save_takes(job, [[r.image] for r in results], meta)
         return _preview(job, s)
 
     @app.post("/api/write")
@@ -355,7 +356,7 @@ def create_app(inline_jobs: bool = False) -> FastAPI:
                                      "Regenerate, or tick 'Export anyway'.")
         page = meta["page"]
         s = _fit_page(req.settings, page)
-        block = layout_block(imgs, s.box(), s.style(), s.seed)
+        block = layout_block(imgs, s.box(), s.style(), s.seed, meta.get("body"))
         name = f"handwriting-{job_id}.{req.fmt}"
         if req.fmt == "svg":
             return Response(to_svg(block, s.colour), media_type="image/svg+xml",
@@ -464,7 +465,7 @@ def create_app(inline_jobs: bool = False) -> FastAPI:
             if flagged:
                 flagged_rows.append({"row": i + 1, "lines": [f"{r.text} -> {r.recognized}" for r in flagged]})
             if not flagged or allow_flagged:
-                block = layout_block([r.image for r in results], box, s.style(), s.seed + i)
+                block = layout_block([r.image for r in results], box, s.style(), s.seed + i, p.metrics.get("body64"))
                 with tempfile.TemporaryDirectory() as td:
                     one = Path(td) / "p.pdf"
                     to_pdf([(block, bx, by)], one, page_w, page_h, s.colour)
