@@ -26,15 +26,16 @@
 
 <main>
   <!-- WRITE -->
-  <section class="pane" id="pane-write" role="tabpanel" aria-labelledby="tab-write">
+  <section class="pane three" id="pane-write" role="tabpanel" aria-labelledby="tab-write">
     <form class="pane-form" id="write-form">
       <div class="controls">
         <p class="lede">A note or letter in handwriting, to print or to place in a design.</p>
         <div class="group">
           <label>What to write
-            <textarea name="text" rows="7" required>Dear Helen,
+            <textarea name="text" rows="8" required>Dear Helen,
 Thank you for taking the time to read my letter.</textarea>
           </label>
+          <p class="hint">Press <kbd>Ctrl</kbd> + <kbd>Enter</kbd> to write it.</p>
           <fieldset class="pair">
             <legend>Box size</legend>
             <label>Width (mm)<input name="box_w" type="number" min="10" max="400" value="120"></label>
@@ -43,12 +44,11 @@ Thank you for taking the time to read my letter.</textarea>
           <p class="hint">Or drag the edges of the box. The text wraps to the box's width.</p>
           <div class="actions">
             <button type="submit" class="primary">Write it</button>
-            <button type="button" class="ghost again" hidden>Write another version</button>
+            <button type="button" class="ghost again" hidden>Write it all again</button>
           </div>
         </div>
       </div>
       <div class="desk">
-        <div class="toolbar look" data-look="write" role="group" aria-label="The look of the writing"></div>
         <p class="stale" hidden><span class="why"></span> <button type="button" class="linkish rewrite">Write it again</button></p>
         <div class="canvas" id="canvas-write">
           <div class="corner" aria-hidden="true">mm</div>
@@ -57,15 +57,42 @@ Thank you for taking the time to read my letter.</textarea>
           <div class="stage">
             <div class="box" id="sheet-write">
               <div class="ink"><p class="empty">Type what to write and press <b>Write it</b>.</p></div>
+              <div class="lines" role="group" aria-label="Written lines: choose one to see its takes"></div>
               <span class="handle e" role="slider" tabindex="0" aria-label="Box width in millimetres" aria-valuemin="10" aria-valuemax="400"></span>
               <span class="handle s" role="slider" tabindex="0" aria-label="Box height in millimetres" aria-valuemin="10" aria-valuemax="400"></span>
               <span class="handle se" aria-hidden="true"></span>
               <span class="dims" aria-hidden="true"></span>
             </div>
+            <div class="takebar" role="group" aria-label="Takes of the chosen line" hidden>
+              <button type="button" class="tb-prev" aria-label="Previous take" aria-keyshortcuts="ArrowLeft"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></button>
+              <span class="tb-count"></span>
+              <button type="button" class="tb-next" aria-label="Next take" aria-keyshortcuts="ArrowRight"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>
+              <span class="tb-verdict" role="status"></span>
+              <button type="button" class="tb-new" aria-keyshortcuts="R"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/></svg><span>New take</span></button>
+            </div>
           </div>
         </div>
         <div class="result" id="result-write"></div>
       </div>
+      <aside class="side">
+        <section class="side-group" aria-labelledby="look-write-h">
+          <div>
+            <h2 id="look-write-h">Look</h2>
+            <p class="hint">Changes show straight away. Nothing is written again.</p>
+          </div>
+          <div class="look stacked" data-look="write"></div>
+        </section>
+        <section class="side-group" id="use-write" aria-labelledby="use-write-h" hidden>
+          <h2 id="use-write-h">Use it</h2>
+          <label class="check anyway-row" hidden><input type="checkbox" class="anyway"> I've checked the writing and it's right: allow downloads anyway</label>
+          <div class="downloads stacked">
+            <button type="button" class="dl" data-fmt="pdf"><b>PDF</b><span>For printing or the mailing house</span></button>
+            <button type="button" class="dl" data-fmt="svg"><b>SVG</b><span>For Canva and other design tools</span></button>
+            <button type="button" class="dl" data-fmt="png"><b>PNG</b><span>An image with a see-through background</span></button>
+          </div>
+          <p class="msg" role="status"></p>
+        </section>
+      </aside>
       <input name="seed" type="hidden" value="0">
     </form>
   </section>

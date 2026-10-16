@@ -366,6 +366,10 @@ function setBusy(kind, on) {
   const k = kinds[kind];
   $$(".controls button", k.form).forEach(b => { b.disabled = on; });
   k.sheet.classList.toggle("busy", on);
+  if (kind === "write") {
+    $(".lines", k.sheet).inert = on;
+    if (on) $(".takebar", cv).hidden = true;
+  }
   if (on) {
     k.result.innerHTML = `<p class="status" role="status"><span class="what">Starting…</span> <span class="time"></span></p><div class="bar busy"><i></i></div>`;
   }
@@ -390,9 +394,9 @@ function placeOnEnvelope(env, data) {
 
 async function render(kind) {
   const data = await (await postJSON(`/api/jobs/${state[kind].job}/render`, settingsFrom(kinds[kind].form))).json();
+  if (kind === "write") { showPiece(data); return data; }
   showSvg(kind, data);
   $(".overflow", kinds[kind].result)?.toggleAttribute("hidden", !data.overflow);
-  if (kind === "write") syncFit(data);
   return data;
 }
 
@@ -404,19 +408,20 @@ async function runWrite(kind, how = "write") {
   }
   if (how === "again") k.form.elements.seed.value = Number(k.form.elements.seed.value) + 1;
   const sig = how === "retry" ? state[kind].sig : k.sig();
+  if (kind === "write" && how !== "retry") lines.sel = -1;
   setBusy(kind, true);
   try {
     const started = how === "retry" ? await api(`/api/jobs/${state[kind].job}/retry`, { method: "POST" }) : await k.start();
     const job = await started.json();
-    await poll(job.id, j => {
+    const done = await poll(job.id, j => {
       $(".what", k.result).textContent = j.status === "queued" ? "Waiting for the writer to finish another job…" : j.message || "Working…";
       $(".time", k.result).textContent = j.elapsed >= 2 ? `(${Math.round(j.elapsed)} s)` : "";
     });
-    state[kind] = { job: job.id, sig };
-    const data = await (await postJSON(`/api/jobs/${job.id}/render`, settingsFrom(k.form))).json();
-    renderResult(kind, data, how === "retry");
-    showSvg(kind, data);
-    if (kind === "write") syncFit(data);
+    const piece = done.result?.piece || job.id;  // a new take keeps the piece's own id
+    state[kind] = { job: piece, sig };
+    const data = await (await postJSON(`/api/jobs/${piece}/render`, settingsFrom(k.form))).json();
+    if (kind === "write") showPiece(data, how === "retry");
+    else { renderResult(kind, data, how === "retry"); showSvg(kind, data); }
     $(".again", k.form).hidden = false;
   } catch (e) {
     k.result.innerHTML = `<p class="warn"></p>`; $(".warn", k.result).textContent = e.message;
@@ -475,6 +480,7 @@ for (const [kind, k] of Object.entries(kinds)) {
   let t;
   $$(".look input", k.form).forEach(el => el.addEventListener("input", () => {
     if (!state[kind]) return;
+    if (el.name === "colour") $$("svg path", k.sheet).forEach(path => path.setAttribute("fill", el.value));
     clearTimeout(t);
     t = setTimeout(() => render(kind).catch(() => {}), 120);
   }));
@@ -514,6 +520,7 @@ function drawCanvas() {
   const [e, so] = [$(".handle.e", box), $(".handle.s", box)];
   e.setAttribute("aria-valuenow", w); e.setAttribute("aria-valuetext", `${w} millimetres wide`);
   so.setAttribute("aria-valuenow", h); so.setAttribute("aria-valuetext", `${h} millimetres tall`);
+  placeTakebar();
 }
 
 // A ruler in millimetres, like a word processor's: white where the box is, ticks every mm or so.
@@ -591,6 +598,165 @@ function syncFit(data) {
   b.textContent = want > have ? `Make the box taller to fit the writing (${want} mm)` : `Trim the box to the writing (${want} mm tall)`;
   b.onclick = () => { setBoxSize("h", want); boxChanged(); };
 }
+
+// ---------- the Write tab's lines: pick one, flip between its takes, or write a new take ----------
+const lines = { sel: -1, data: null, busy: false };
+const bar = $(".takebar", cv), use = $("#use-write");
+const pct = (mm, of) => `${(mm / of) * 100}%`;
+
+// The words the checker read differently, e.g. "Marine Prade" for "Marine Parade" -> ["Prade", "Parade"].
+function misread(text, got) {
+  const a = text.split(/\s+/).filter(Boolean), b = (got || "").split(/\s+/).filter(Boolean);
+  let i = 0, j = 0;
+  while (i < a.length && i < b.length && a[i] === b[i]) i++;
+  while (j < a.length - i && j < b.length - i && a[a.length - 1 - j] === b[b.length - 1 - j]) j++;
+  return [b.slice(i, b.length - j).join(" "), a.slice(i, a.length - j).join(" ")];
+}
+function verdict(l) {
+  if (!l.flagged) return "Reads back correctly";
+  if (!l.recognized) return "Couldn't be read back at all";
+  const [got, want] = misread(l.text, l.recognized);
+  if (!got) return `“${want}” seems to be missing`;
+  return want ? `Reads as “${got}”, not “${want}”` : `Reads as “${got}”`;
+}
+
+// Everything that changes when a piece is shown again: the ink, its lines, the tally, the downloads.
+function showPiece(data, afterRetry = false) {
+  showSvg("write", data);
+  if (lines.sel >= data.lines.length) lines.sel = -1;
+  drawLines(data);
+  const box = kinds.write.result, n = data.lines.length, bad = data.lines.filter(l => l.flagged).length;
+  box.innerHTML = `
+    <p class="tally ${bad ? "warn" : "ok"}"></p>
+    <div class="actions bulk" hidden></div>
+    <p class="warn overflow" hidden>The writing runs outside the box. Drag the box bigger or make the size smaller. If you make it wider, press <b>Write it</b> again so the text wraps to the new width.</p>
+    <p class="fit-row"><button type="button" class="linkish fit" hidden></button></p>
+    <p class="hint">Click a line to see its takes. Keys: <kbd>↑</kbd> <kbd>↓</kbd> choose a line, <kbd>←</kbd> <kbd>→</kbd> flip between takes, <kbd>R</kbd> new take.</p>`;
+  $(".tally", box).textContent = bad
+    ? `${plural(n, "line")} · ${bad} ${bad === 1 ? "needs" : "need"} a look${afterRetry ? ", even with a new take" : ""}. ${bad === 1 ? "It has" : "They have"} an orange mark.`
+    : `${plural(n, "line")} · ${n === 1 ? "it reads" : "every line reads"} back correctly${afterRetry ? " now" : ""}.`;
+  if (bad) {
+    const acts = $(".bulk", box);
+    acts.hidden = false;
+    acts.append(button("ghost", bad === 1 ? "New take of that line" : `New takes of those ${bad} lines`, () => runWrite("write", "retry")));
+    acts.insertAdjacentHTML("beforeend", `<span class="hint">The lines that read back correctly are kept.</span>`);
+  }
+  $(".overflow", box).hidden = !data.overflow;
+  syncFit(data);
+  use.hidden = false;
+  $(".anyway-row", use).hidden = !bad;
+  if (!bad) $(".anyway", use).checked = false;
+  syncDownloads();
+}
+
+function drawLines(data) {
+  lines.data = data;
+  const layer = $(".lines", kinds.write.sheet), refocus = layer.contains(document.activeElement);
+  const { w, h } = data.box;
+  layer.replaceChildren(...data.lines.map((l, i) => {
+    const b = data.line_boxes?.[i];
+    if (!b) return document.createComment("blank line");
+    const [x0, y0, x1, y1] = b, pad = Math.max(0.6, (y1 - y0) * 0.12);
+    const el = button("line", "", () => selectLine(i));
+    el.dataset.i = i;
+    el.classList.toggle("flagged", l.flagged);
+    el.classList.toggle("writing", lines.busy && i === lines.sel);
+    Object.assign(el.style, { top: pct(y0 - pad, h), height: pct(y1 - y0 + 2 * pad, h) });
+    el.setAttribute("aria-label", `Line ${i + 1}: ${l.text}. ${verdict(l)}. Take ${l.take + 1} of ${l.takes.length}.`);
+    if (l.flagged) {
+      const squiggle = Object.assign(document.createElement("span"), { className: "squiggle" });
+      Object.assign(squiggle.style, { left: pct(x0, w), width: pct(x1 - x0, w) });
+      el.append(squiggle);
+    }
+    return el;
+  }));
+  selectLine(lines.sel, refocus);
+}
+
+function selectLine(i, focus = false) {
+  const n = lines.data ? lines.data.lines.length : 0;
+  lines.sel = i < 0 || !n ? -1 : Math.min(n - 1, i);
+  for (const el of $$(".line", kinds.write.sheet)) {
+    const on = Number(el.dataset.i) === lines.sel;
+    el.classList.toggle("sel", on);
+    el.setAttribute("aria-pressed", String(on));
+    if (on && focus) el.focus();
+  }
+  placeTakebar();
+}
+
+// The takes bar sits just under the chosen line, or just over it if there's no room below.
+function placeTakebar() {
+  const d = lines.data, l = d?.lines[lines.sel], b = d?.line_boxes?.[lines.sel], box = kinds.write.sheet;
+  bar.hidden = !l || !b || box.classList.contains("busy");
+  if (bar.hidden) return;
+  $(".tb-count", bar).textContent = `Take ${l.take + 1} of ${l.takes.length}`;
+  const v = $(".tb-verdict", bar);
+  v.textContent = lines.busy ? "Writing a new take…" : verdict(l);
+  v.className = `tb-verdict ${lines.busy ? "" : l.flagged ? "bad" : "ok"}`;
+  $(".tb-prev", bar).disabled = $(".tb-next", bar).disabled = lines.busy || l.takes.length < 2;
+  $(".tb-new", bar).disabled = lines.busy;
+  const perMm = box.offsetHeight / d.box.h, stage = bar.parentElement;
+  bar.style.left = `${box.offsetLeft}px`;
+  bar.style.maxWidth = `${Math.max(240, stage.clientWidth - box.offsetLeft - 8)}px`;
+  const below = box.offsetTop + b[3] * perMm + 10, above = box.offsetTop + b[1] * perMm - bar.offsetHeight - 10;
+  bar.style.top = `${below + bar.offsetHeight <= stage.offsetHeight || above < 0 ? below : above}px`;
+}
+
+async function flipTake(step) {
+  const l = lines.data?.lines[lines.sel];
+  if (!l || lines.busy || l.takes.length < 2) return;
+  const take = (l.take + step + l.takes.length) % l.takes.length;
+  try {
+    const res = await postJSON(`/api/jobs/${state.write.job}/lines/${lines.sel}/pick`, { take, settings: settingsFrom(wf) });
+    showPiece(await res.json());
+  } catch (e) { $(".tb-verdict", bar).textContent = e.message; }
+}
+
+async function newTake() {
+  const i = lines.sel;
+  if (i < 0 || lines.busy || !state.write) return;
+  lines.busy = true;
+  drawLines(lines.data);
+  try {
+    const job = await (await api(`/api/jobs/${state.write.job}/lines/${i}/new-take`, { method: "POST" })).json();
+    await poll(job.id, j => { if (j.status === "queued") $(".tb-verdict", bar).textContent = "Waiting for the writer to finish another job…"; });
+    lines.busy = false;
+    await render("write");
+  } catch (e) {
+    lines.busy = false;
+    drawLines(lines.data);
+    $(".tb-verdict", bar).textContent = e.message;
+  }
+}
+
+$(".lines", kinds.write.sheet).addEventListener("click", e => { if (e.target === e.currentTarget) selectLine(-1); });
+$(".tb-prev", bar).addEventListener("click", () => flipTake(-1));
+$(".tb-next", bar).addEventListener("click", () => flipTake(1));
+$(".tb-new", bar).addEventListener("click", newTake);
+cv.addEventListener("keydown", e => {
+  if (!lines.data || e.target.closest(".handle") || e.ctrlKey || e.metaKey || e.altKey) return;
+  const k = e.key, chosen = lines.sel >= 0;
+  if (k === "ArrowDown" || k === "ArrowUp") selectLine(chosen ? lines.sel + (k === "ArrowDown" ? 1 : -1) : 0, true);
+  else if (chosen && (k === "ArrowLeft" || k === "ArrowRight")) flipTake(k === "ArrowRight" ? 1 : -1);
+  else if (chosen && (k === "r" || k === "R")) newTake();
+  else if (chosen && k === "Escape") selectLine(-1);
+  else return;
+  e.preventDefault();
+});
+
+function syncDownloads() {
+  const blocked = !$(".anyway-row", use).hidden && !$(".anyway", use).checked;
+  $$("button[data-fmt]", use).forEach(b => { b.disabled = blocked; });
+}
+$(".anyway", use).addEventListener("change", syncDownloads);
+$$("button[data-fmt]", use).forEach(b => b.addEventListener("click", async () => {
+  try {
+    const res = await postJSON(`/api/jobs/${state.write.job}/export`, { fmt: b.dataset.fmt, settings: settingsFrom(wf), allow_flagged: $(".anyway", use).checked });
+    saveBlob(await res.blob(), `handwriting.${b.dataset.fmt}`);
+    say(use, "");
+  } catch (e) { say(use, e.message, true); }
+}));
 
 // ---------- the Envelope tab shows where and how the address will go before anything is written ----------
 function formatAddress() {
