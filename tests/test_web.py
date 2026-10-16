@@ -171,11 +171,54 @@ def test_retry_rewrites_only_the_flagged_lines(client):
     client.reader.broken = set()
     client.calls.clear()
     r = client.post(f"/api/jobs/{jid}/retry").json()
-    assert r["status"] == "done", r
+    assert r["status"] == "done" and r["result"]["piece"] == jid, r
     assert client.calls == ["FLAKY line"]  # the good line is kept, not rewritten
-    after = client.post(f"/api/jobs/{r['id']}/render", json={"box_w": 150}).json()
+    after = client.post(f"/api/jobs/{jid}/render", json={"box_w": 150}).json()  # the piece keeps its id
     assert after["flagged"] == 0 and [l["text"] for l in after["lines"]] == ["Dear Helen,", "FLAKY line"]
-    assert client.post(f"/api/jobs/{r['id']}/retry").status_code == 409  # nothing left to fix
+    assert [len(l["takes"]) for l in after["lines"]] == [1, 2]  # the flagged take is kept, the new one picked
+    assert after["lines"][1]["take"] == 1
+    assert client.post(f"/api/jobs/{jid}/retry").status_code == 409  # nothing left to fix
+
+
+def test_new_take_of_one_line_then_flip_back(client):
+    jid = _write(client, text="Dear Helen,\nThank you", box_w=150)
+    client.calls.clear()
+    r = client.post(f"/api/jobs/{jid}/lines/1/new-take").json()
+    assert r["status"] == "done" and r["result"]["piece"] == jid, r
+    assert client.calls == ["Thank you"]  # only that line is written again
+    view = client.post(f"/api/jobs/{jid}/render", json={"box_w": 150}).json()
+    assert [l["take"] for l in view["lines"]] == [0, 1] and len(view["lines"][1]["takes"]) == 2
+    back = client.post(f"/api/jobs/{jid}/lines/1/pick", json={"take": 0, "settings": {"box_w": 150}})
+    assert back.status_code == 200 and back.json()["lines"][1]["take"] == 0  # flipping takes needs no GPU
+    assert client.calls == ["Thank you"]
+
+
+def test_picking_a_flagged_take_counts_for_export(client):
+    client.reader.broken = {"FLAKY"}
+    jid = _write(client, text="FLAKY line")
+    client.reader.broken = set()
+    client.post(f"/api/jobs/{jid}/retry")
+    assert client.post(f"/api/jobs/{jid}/export", json={"fmt": "svg", "settings": {}}).status_code == 200
+    picked = client.post(f"/api/jobs/{jid}/lines/0/pick", json={"take": 0, "settings": {}}).json()
+    assert picked["flagged"] == 1 and picked["lines"][0]["recognized"] == "???"
+    assert client.post(f"/api/jobs/{jid}/export", json={"fmt": "svg", "settings": {}}).status_code == 409
+
+
+def test_takes_reject_lines_and_takes_that_do_not_exist(client):
+    jid = _write(client, text="Dear Helen,")
+    assert client.post(f"/api/jobs/{jid}/lines/5/pick", json={"take": 0, "settings": {}}).status_code == 404
+    assert client.post(f"/api/jobs/{jid}/lines/0/pick", json={"take": 3, "settings": {}}).status_code == 404
+    assert client.post(f"/api/jobs/{jid}/lines/5/new-take").status_code == 404
+    assert client.post("/api/jobs/nope/lines/0/new-take").status_code == 409
+
+
+def test_render_says_where_each_line_is(client):
+    jid = _write(client, text="Dear Helen,\nThank you\nfor reading", box_w=150, box_h=60)
+    r = client.post(f"/api/jobs/{jid}/render", json={"box_w": 150, "box_h": 60}).json()
+    boxes = r["line_boxes"]
+    assert len(boxes) == 3 and all(x0 < x1 and y0 < y1 for x0, y0, x1, y1 in boxes)
+    assert boxes[0][1] < boxes[1][1] < boxes[2][1]  # top to bottom, in mm from the box's corner
+    assert max(b[3] for b in boxes) <= r["content"]["h"] + 0.01
 
 
 def test_job_reports_elapsed_time(client):

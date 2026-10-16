@@ -3,6 +3,7 @@ import base64
 import csv
 import io
 import json
+import os
 import random
 import re
 import shutil
@@ -74,6 +75,11 @@ class EnvelopeRequest(BaseModel):
     postcode: str
     envelope: str = Field("DL", pattern=r"^(DL|C5|C6)$")
     settings: Settings = Settings(size_pt=16, spacing=1.5)
+
+
+class PickRequest(BaseModel):
+    take: int = Field(ge=0)
+    settings: Settings = Settings()
 
 
 class ExportRequest(BaseModel):
@@ -151,6 +157,9 @@ def create_app(inline_jobs: bool = False) -> FastAPI:
     jobs = app.state.jobs = JobRunner(data_dir() / "jobs", inline=inline_jobs)
     models: dict = {}
     model_lock = threading.Lock()
+    # Renders and picks (request threads) and new takes (GPU thread) share a piece's files;
+    # on Windows a file can't be replaced while another thread has it open.
+    takes_lock = threading.RLock()
 
     def reader_only():
         with model_lock:
@@ -167,17 +176,47 @@ def create_app(inline_jobs: bool = False) -> FastAPI:
 
     # ---------- generation ----------
 
-    def _line_meta(r) -> dict:
-        return {"text": r.text, "recognized": r.recognized, "flagged": r.flagged}
+    # Each written line keeps every take (version) of itself. meta["lines"][i] holds the
+    # line's text, its takes' read-back results and which take is picked; its own
+    # "recognized"/"flagged" always mirror the picked take, so export and checks just use them.
 
-    def _save_lines(job: Job, images: list[np.ndarray], meta: dict) -> None:
-        np.savez_compressed(job.dir / "lines.npz", *images)
-        (job.dir / "meta.json").write_text(json.dumps(meta))
+    def _take(r) -> dict:
+        return {"recognized": r.recognized, "flagged": r.flagged}
+
+    def _pick(line: dict, take: int) -> None:
+        line.update(take=take, **line["takes"][take])
+
+    def _replace(path: Path, write) -> None:
+        """Write to a temporary name, then swap it in, so a crash never leaves half a file."""
+        tmp = path.with_name(f"tmp-{path.name}")
+        write(tmp)
+        os.replace(tmp, path)
+
+    def _save_meta(job: Job, meta: dict) -> None:
+        with takes_lock:
+            _replace(job.dir / "meta.json", lambda p: p.write_text(json.dumps(meta)))
+
+    def _save_takes(job: Job, takes: list[list[np.ndarray]], meta: dict) -> None:
+        arrays = {f"l{i}t{j}": img for i, line in enumerate(takes) for j, img in enumerate(line)}
+        with takes_lock:
+            _replace(job.dir / "takes.npz", lambda p: np.savez_compressed(p, **arrays))
+            _save_meta(job, meta)
+
+    def _load_meta(job: Job) -> dict:
+        with takes_lock:
+            return json.loads((job.dir / "meta.json").read_text())
+
+    def _load_takes(job: Job) -> tuple[list[list[np.ndarray]], dict]:
+        with takes_lock:
+            meta = _load_meta(job)
+            with np.load(job.dir / "takes.npz") as z:
+                takes = [[z[f"l{i}t{j}"] for j in range(len(line["takes"]))] for i, line in enumerate(meta["lines"])]
+        return takes, meta
 
     def _load_lines(job: Job) -> tuple[list[np.ndarray], dict]:
-        z = np.load(job.dir / "lines.npz")
-        imgs = [z[f"arr_{i}"] for i in range(len(z.files))]
-        return imgs, json.loads((job.dir / "meta.json").read_text())
+        """The picked take of each line."""
+        takes, meta = _load_takes(job)
+        return [t[line["take"]] for t, line in zip(takes, meta["lines"])], meta
 
     def _fit_page(s: Settings, page: dict) -> Settings:
         """Envelope jobs always lay out in the envelope's address area, left-aligned."""
@@ -192,7 +231,7 @@ def create_app(inline_jobs: bool = False) -> FastAPI:
         block = layout_block(imgs, s.box(), s.style(), s.seed)
         return {"svg": to_svg(block, s.colour), "overflow": block.overflow, "lines": meta["lines"],
                 "flagged": sum(l["flagged"] for l in meta["lines"]), "page": meta["page"],
-                "box": {"w": s.box_w, "h": s.box_h},
+                "box": {"w": s.box_w, "h": s.box_h}, "line_boxes": block.line_boxes,
                 "content": {"w": round(block.content_width(), 1), "h": round(block.content_height(), 1)}}
 
     def _generate(job: Job, profile: StyleProfile, text: str, s: Settings, page: dict) -> dict:
@@ -200,8 +239,8 @@ def create_app(inline_jobs: bool = False) -> FastAPI:
         engine, reader = engine_reader()
         job.message = "Writing and checking each line"
         results = write_fitted(Generator(engine, reader), profile, text, s.box_w, s.style(), s.seed)
-        _save_lines(job, [r.image for r in results],
-                    {"profile": profile.slug, "lines": [_line_meta(r) for r in results], "page": page})
+        lines = [{"text": r.text, "take": 0, "takes": [_take(r)], **_take(r)} for r in results]
+        _save_takes(job, [[r.image] for r in results], {"profile": profile.slug, "lines": lines, "page": page})
         return _preview(job, s)
 
     @app.post("/api/write")
@@ -238,32 +277,63 @@ def create_app(inline_jobs: bool = False) -> FastAPI:
 
     def _done(job_id: str) -> Job:
         job = jobs.get(job_id)
-        if not job or job.status != "done" or not (job.dir / "lines.npz").exists():
+        if not job or job.status != "done" or not (job.dir / "takes.npz").exists():
             raise HTTPException(409, "Nothing to show yet: the writing job hasn't finished.")
         return job
 
+    def _line_index(meta: dict, line: int) -> int:
+        if not 0 <= line < len(meta["lines"]):
+            raise HTTPException(404, "That line isn't in this piece.")
+        return line
+
+    def _new_takes(piece: Job, which: list[int]) -> Job:
+        """Write another take of each chosen line, in the background, and pick it. The piece keeps its id."""
+        p = _load(_load_meta(piece)["profile"])
+
+        def run(job: Job) -> dict:
+            job.message = f"Writing a new take of {len(which)} line{'s' if len(which) > 1 else ''}"
+            engine, reader = engine_reader()
+            texts = [_load_meta(piece)["lines"][i]["text"] for i in which]
+            results = Generator(engine, reader).generate_lines(p, [LineRequest(t) for t in texts],
+                                                               random.randrange(2**31))
+            with takes_lock:  # re-read: another take may have been picked while this one was written
+                takes, meta = _load_takes(piece)
+                for i, r in zip(which, results):
+                    takes[i].append(r.image)
+                    meta["lines"][i]["takes"].append(_take(r))
+                    _pick(meta["lines"][i], len(takes[i]) - 1)
+                _save_takes(piece, takes, meta)
+            return {"piece": piece.id, "rewritten": len(which), "still_flagged": sum(r.flagged for r in results)}
+
+        return jobs.submit("take", run)
+
     @app.post("/api/jobs/{job_id}/retry")
     def retry(job_id: str):
-        """Rewrite only the lines that didn't read back, keeping the good ones."""
-        imgs, meta = _load_lines(_done(job_id))
+        """A new take of every line that didn't read back; the good lines are kept."""
+        piece = _done(job_id)
+        meta = _load_meta(piece)
         bad = [i for i, line in enumerate(meta["lines"]) if line["flagged"]]
         if not bad:
             raise HTTPException(409, "Every line already reads back correctly.")
-        if "profile" not in meta:
-            raise HTTPException(409, "This piece was written by an older version: write it again instead.")
-        p = _load(meta["profile"])
+        return _new_takes(piece, bad).public()
 
-        def run(job: Job) -> dict:
-            job.message = f"Rewriting {len(bad)} line{'s' if len(bad) > 1 else ''}"
-            engine, reader = engine_reader()
-            requests = [LineRequest(meta["lines"][i]["text"]) for i in bad]
-            results = Generator(engine, reader).generate_lines(p, requests, random.randrange(2**31))
-            for i, r in zip(bad, results):
-                imgs[i], meta["lines"][i] = r.image, _line_meta(r)
-            _save_lines(job, imgs, meta)
-            return {"rewritten": len(bad), "still_flagged": sum(r.flagged for r in results)}
+    @app.post("/api/jobs/{job_id}/lines/{line}/new-take")
+    def new_take(job_id: str, line: int):
+        piece = _done(job_id)
+        return _new_takes(piece, [_line_index(_load_meta(piece), line)]).public()
 
-        return jobs.submit("retry", run).public()
+    @app.post("/api/jobs/{job_id}/lines/{line}/pick")
+    def pick_take(job_id: str, line: int, req: PickRequest):
+        """Switch a line to one of its takes. Instant: nothing is written again."""
+        piece = _done(job_id)
+        with takes_lock:
+            meta = _load_meta(piece)
+            entry = meta["lines"][_line_index(meta, line)]
+            if req.take >= len(entry["takes"]):
+                raise HTTPException(404, "That take doesn't exist.")
+            _pick(entry, req.take)
+            _save_meta(piece, meta)
+        return _preview(piece, req.settings)
 
     @app.post("/api/jobs/{job_id}/cancel")
     def cancel(job_id: str):

@@ -2,7 +2,7 @@
 import math
 import random
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -38,6 +38,7 @@ class Block:
     width_mm: float
     height_mm: float
     overflow: bool
+    line_boxes: list = field(default_factory=list)  # per input line: (x0, y0, x1, y1) in mm, or None if blank
 
     def content_width(self) -> float:
         """Right-most extent of the drawn ink, in mm from the box's left edge."""
@@ -93,7 +94,7 @@ def layout_block(lines: list[np.ndarray], box: TextBox, style: Style, seed: int)
     bmm = body_mm(style.size_pt)
     step = style.size_pt * PT_MM * style.line_spacing
     level = pen_level(style.pen)
-    placed, overflow = [], False
+    placed, boxes, overflow = [], [], False
     baseline = bmm * 1.8  # room for ascenders above the first line's body
     for img in lines:
         top, bottom = ink_band(img)
@@ -113,6 +114,7 @@ def layout_block(lines: list[np.ndarray], box: TextBox, style: Style, seed: int)
             p = np.stack([p[:, 0] * ca - p[:, 1] * sa, p[:, 0] * sa + p[:, 1] * ca], 1)
             line_polys.append(p)
         if not line_polys:
+            boxes.append(None)
             baseline += step
             continue
         lo = min(p[:, 0].min() for p in line_polys)
@@ -126,7 +128,10 @@ def layout_block(lines: list[np.ndarray], box: TextBox, style: Style, seed: int)
             x0 = 0.0
             if style.natural:
                 x0 += rng.uniform(0, 0.6)
-        placed.extend(p + [x0 - lo, baseline + dy] for p in line_polys)
+        moved = [p + [x0 - lo, baseline + dy] for p in line_polys]
+        placed.extend(moved)
+        pts = np.concatenate(moved)
+        boxes.append([*pts.min(0), *pts.max(0)])
         if width > box.width_mm + 0.5:
             overflow = True
         baseline += step
@@ -135,12 +140,14 @@ def layout_block(lines: list[np.ndarray], box: TextBox, style: Style, seed: int)
         if box.valign == "middle":
             shift = (box.height_mm - (allp[:, 1].max() - allp[:, 1].min())) / 2 - allp[:, 1].min()
             placed = [p + [0, shift] for p in placed]
+            boxes = [b and [b[0], b[1] + shift, b[2], b[3] + shift] for b in boxes]
             allp = np.concatenate(placed)
         if allp[:, 1].max() > box.height_mm + 0.5 or allp[:, 1].min() < -0.5:
             overflow = True
         if allp[:, 0].min() < -0.5 or allp[:, 0].max() > box.width_mm + 0.5:
             overflow = True
-    return Block(placed, box.width_mm, box.height_mm, overflow)
+    return Block(placed, box.width_mm, box.height_mm, overflow,
+                 [b and [round(float(v), 2) for v in b] for b in boxes])
 
 
 def normalise_postcode(pc: str) -> str:
