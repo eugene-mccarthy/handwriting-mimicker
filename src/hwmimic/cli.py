@@ -13,7 +13,7 @@ from hwmimic.form.layout import default_prompts
 from hwmimic.form.pdf import make_form_pdf
 from hwmimic.intake.form_photo import FormNotFound
 from hwmimic.layout import Block, Style, TextBox, chars_per_line, layout_block, wrap_text
-from hwmimic.profile import Consent, ConsentMissing, StyleProfile
+from hwmimic.profile import Consent, StyleProfile
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
 
@@ -47,8 +47,12 @@ def _load_profile(slug: str) -> StyleProfile:
 
 
 def _evidence_option():
-    return typer.Option(..., "--consent-evidence", exists=True, dir_okay=False,
-                        help="file (signed form scan, email...) proving consent; copied into the profile")
+    return typer.Option(None, "--consent-evidence", exists=True, dir_okay=False,
+                        help="optional file (signed form scan, email...) recording consent; copied into the profile")
+
+
+def _consent(by: str | None, date: str | None) -> Consent | None:
+    return Consent(by, date or "", "") if by else None
 
 
 def _force_option():
@@ -62,7 +66,6 @@ def _fail(msg: str, code: int = 1):
 
 def write_text(profile: StyleProfile, text: str, box: TextBox, style: Style, seed: int, engine, reader,
                allow_flagged: bool = False) -> tuple[Block, list[LineResult]]:
-    profile.require_consent()
     lines = wrap_text(text, chars_per_line(box.width_mm, style.size_pt, profile.metrics))
     results = Generator(engine, reader).generate_lines(profile, [LineRequest(t) for t in lines if t], seed)
     flagged = [r for r in results if r.flagged]
@@ -80,8 +83,8 @@ def form(name: str = typer.Option(...), out: Path = typer.Option(...), local_wor
 
 @app.command("profile-from-pdf")
 def profile_from_pdf_cmd(slug: str, pdf: Path = typer.Option(...), transcripts: Path = typer.Option(...),
-                         name: str = typer.Option(...), consent_by: str = typer.Option(...),
-                         consent_date: str = typer.Option(...), consent_evidence: Path = _evidence_option(),
+                         name: str = typer.Option(...), consent_by: str = typer.Option(None),
+                         consent_date: str = typer.Option(None), consent_evidence: Path = _evidence_option(),
                          exclude: str = typer.Option(""), force: bool = _force_option()):
     """Build a style profile from a scanned letter plus a JSON list of its line texts."""
     texts = json.loads(transcripts.read_text(encoding="utf-8"))
@@ -90,7 +93,7 @@ def profile_from_pdf_cmd(slug: str, pdf: Path = typer.Option(...), transcripts: 
     except ValueError:
         raise typer.BadParameter("--exclude must be comma-separated line numbers, e.g. 31,32")
     try:
-        p = profile_from_pdf(slug, name, pdf, texts, skip, Consent(consent_by, consent_date, ""), _profiles_root(),
+        p = profile_from_pdf(slug, name, pdf, texts, skip, _consent(consent_by, consent_date), _profiles_root(),
                              overwrite=force, evidence_src=consent_evidence)
     except (ValueError, OSError) as e:
         _fail(str(e))
@@ -99,12 +102,12 @@ def profile_from_pdf_cmd(slug: str, pdf: Path = typer.Option(...), transcripts: 
 
 @app.command("profile-from-form")
 def profile_from_form_cmd(slug: str, image: Path = typer.Option(...), name: str = typer.Option(...),
-                          consent_by: str = typer.Option(...), consent_date: str = typer.Option(...),
+                          consent_by: str = typer.Option(None), consent_date: str = typer.Option(None),
                           consent_evidence: Path = _evidence_option(), local_words: str = typer.Option(None),
                           force: bool = _force_option()):
     """Build a style profile from a photo or scan of the filled-in sample form."""
     try:
-        p = profile_from_form(slug, name, image, default_prompts(local_words), Consent(consent_by, consent_date, ""),
+        p = profile_from_form(slug, name, image, default_prompts(local_words), _consent(consent_by, consent_date),
                               _profiles_root(), overwrite=force, evidence_src=consent_evidence)
     except (FormNotFound, OSError, ValueError) as e:  # OSError covers PIL.UnidentifiedImageError
         _fail(str(e))
@@ -115,10 +118,6 @@ def profile_from_form_cmd(slug: str, image: Path = typer.Option(...), name: str 
 def score(slug: str):
     """Score each reference line by how legibly Emuru writes from it."""
     p = _load_profile(slug)
-    try:
-        p.require_consent()
-    except ConsentMissing as e:
-        _fail(str(e), 3)
     score_references(p, make_engine(), make_reader())
     typer.echo(f"usable references: {len(p.usable_references())}/{len(p.lines)}")
 
@@ -147,15 +146,7 @@ def write(profile: str = typer.Option(...), text: str = typer.Option(...), out: 
     tb, st = TextBox(w, h, align=align), Style(size, spacing, pen, colour, natural=not plain)
     p = _load_profile(profile)
     try:
-        p.require_consent()
-    except ConsentMissing as e:
-        typer.echo(f"error: {e}", err=True)
-        raise typer.Exit(3)
-    try:
         block, results = write_text(p, text, tb, st, seed, make_engine(), make_reader(), allow_flagged)
-    except ConsentMissing as e:
-        typer.echo(f"error: {e}", err=True)
-        raise typer.Exit(3)
     except FlaggedLines as e:
         for r in e.lines:
             typer.echo(f"flagged: '{r.text}' read back as '{r.recognized}'", err=True)

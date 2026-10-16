@@ -31,15 +31,11 @@ def test_form_pdf_renders_markers_and_guides(tmp_path):
     assert img[int(10 * px):int(18 * px), int(10 * px):int(18 * px)].min() < 60  # dark marker in top-left
 
 
-def test_consent_text_not_split_mid_word(tmp_path):
-    import re
-
+def test_sheet_has_no_consent_statement_or_signature_line(tmp_path):
     from pypdf import PdfReader
 
-    from hwmimic.form.pdf import CONSENT
     pdf = tmp_path / "f.pdf"
     make_form_pdf(pdf, "Jane", default_prompts())
-    text = PdfReader(str(pdf)).pages[0].extract_text()
-    words = set(re.findall(r"[A-Za-z']+", text))
-    for w in re.findall(r"[A-Za-z']+", CONSENT):
-        assert w in words, w
+    text = PdfReader(str(pdf)).pages[0].extract_text().lower()
+    assert "handwriting sample: jane" in text
+    assert "consent" not in text and "signed" not in text

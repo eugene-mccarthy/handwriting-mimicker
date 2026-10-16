@@ -1,10 +1,12 @@
 """Turn line requests into checked handwriting line images."""
 import random
 from dataclasses import dataclass
+from typing import Callable
 
 import numpy as np
 
 from hwmimic.engine.readback import cer, matches, needs_strict
+from hwmimic.layout import engine_chars, join_segments, split_for_engine
 from hwmimic.profile import StyleProfile
 
 
@@ -34,6 +36,30 @@ class Generator:
         self.min_reference_score, self.batch_size = min_reference_score, batch_size
 
     def generate_lines(self, profile: StyleProfile, requests: list[LineRequest], seed: int) -> list[LineResult]:
+        """Write and check each line. A line longer than the engine can write in one go is
+        written in pieces, each checked on its own, then joined into one line image."""
+        cap = engine_chars(profile.metrics)
+        pieces, owner = [], []
+        for k, req in enumerate(requests):
+            for part in split_for_engine(req.text, cap):
+                pieces.append(LineRequest(part, req.strict))
+                owner.append(k)
+        if len(pieces) == len(requests):
+            return self._generate(profile, requests, seed)
+        written = self._generate(profile, pieces, seed)
+        gap = max(6, round(0.75 * profile.metrics["wpc64"]))  # about a word's space in this hand
+        out = []
+        for k, req in enumerate(requests):
+            mine = [r for r, o in zip(written, owner) if o == k]
+            if len(mine) == 1:
+                out.append(mine[0])
+                continue
+            out.append(LineResult(req.text, join_segments([r.image for r in mine], gap), mine[0].reference_id,
+                                  mine[0].seed, max(r.attempts for r in mine), " ".join(r.recognized for r in mine),
+                                  all(r.ok for r in mine), any(r.flagged for r in mine)))
+        return out
+
+    def _generate(self, profile: StyleProfile, requests: list[LineRequest], seed: int) -> list[LineResult]:
         refs = profile.usable_references(self.min_reference_score)
         if not refs:
             raise ValueError(f"profile '{profile.slug}' has no usable reference lines")
@@ -76,11 +102,13 @@ class Generator:
         return results  # type: ignore[return-value]
 
 
-def score_references(profile: StyleProfile, engine, reader, phrase: str = "Thank you for your support.") -> None:
-    for sample in profile.lines:
-        if sample.excluded:
-            continue
-        (img,) = engine.generate(profile.load_image(sample), sample.text, [phrase], 0)
-        (read,) = reader.read([img])
-        sample.score = max(0.0, 1.0 - cer(phrase.lower(), " ".join(read.split()).lower()))
+def score_references(profile: StyleProfile, engine, reader, phrase: str = "Thank you for your support.",
+                     progress: Callable[[float], None] | None = None) -> None:
+    for k, sample in enumerate(profile.lines, 1):
+        if not sample.excluded:
+            (img,) = engine.generate(profile.load_image(sample), sample.text, [phrase], 0)
+            (read,) = reader.read([img])
+            sample.score = max(0.0, 1.0 - cer(phrase.lower(), " ".join(read.split()).lower()))
+        if progress:
+            progress(k / len(profile.lines))
     profile.save()

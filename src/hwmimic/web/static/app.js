@@ -1,14 +1,24 @@
 "use strict";
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
-const state = { write: null, env: null };
+const state = { write: null, env: null, profiles: [], envelopes: null };
+
+// Per-browser conveniences only (look settings, last tab). Never recipient addresses.
+const store = {
+  get(k, d) { try { return JSON.parse(localStorage.getItem(`hwmimic.${k}`)) ?? d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(`hwmimic.${k}`, JSON.stringify(v)); } catch {} },
+  drop(k) { try { localStorage.removeItem(`hwmimic.${k}`); } catch {} },
+};
 
 // ---------- helpers ----------
 async function api(path, opts = {}) {
   const res = await fetch(path, opts);
   if (!res.ok) {
     let msg = `${res.status} ${res.statusText}`;
-    try { const j = await res.json(); msg = typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail); } catch {}
+    try {
+      const d = (await res.json()).detail;
+      msg = typeof d === "string" ? d : Array.isArray(d) ? d.map(x => x.msg).join("; ") : JSON.stringify(d);
+    } catch {}
     throw new Error(msg);
   }
   return res;
@@ -19,7 +29,7 @@ async function poll(jobId, onTick) {
   for (;;) {
     const job = await (await api(`/api/jobs/${jobId}`)).json();
     onTick(job);
-    if (job.status === "done") return job;
+    if (job.status === "done" || job.status === "cancelled") return job;
     if (job.status === "failed") throw new Error(job.error || "The job failed.");
     await new Promise(r => setTimeout(r, 1200));
   }
@@ -36,214 +46,1038 @@ function settingsFrom(form, extra = {}) {
   return {
     box_w: num("box_w", 120), box_h: num("box_h", 40), size_pt: num("size_pt", 14), spacing: num("spacing", 1.6),
     pen: num("pen", 0.5), colour: v("colour") ? v("colour").value : "#1f3a8a",
-    align: v("align") ? v("align").value : "left", natural: v("natural") ? v("natural").checked : true,
-    seed: num("seed", 0), ...extra,
+    align: v("align") ? v("align").value || "left" : "left", natural: v("natural") ? v("natural").checked : true,
+    seed: num("seed", 0),
+    page_w: v("page_w") ? num("page_w", null) : null, page_h: v("page_h") ? num("page_h", null) : null,
+    margin_l: num("margin_l", 0), margin_t: num("margin_t", 0), ...extra,
   };
 }
 
-function bindOutputs(form) {
-  $$("output[data-for]", form).forEach(o => {
-    const input = form.elements[o.dataset.for];
-    const show = () => { o.value = o.dataset.for === "size_pt" ? `${input.value} pt` : Number(input.value).toFixed(2).replace(/0$/, ""); };
-    input.addEventListener("input", show); show();
+// Restore a form's look settings from last time, and keep them up to date.
+const REMEMBERED = ["size_pt", "pen", "spacing", "colour", "align", "natural", "box_w", "box_h", "envelope", "mode", "template",
+  "paper", "page_w", "page_h", "margin_t", "margin_r", "margin_b", "margin_l", "margins_same"];
+function remember(form, key) {
+  for (const [n, val] of Object.entries(store.get(`look.${key}`, {}))) {
+    const el = form.elements[n];
+    if (el && el.type !== "hidden") el.type === "checkbox" ? (el.checked = val) : (el.value = val);
+  }
+  form.addEventListener("change", () => {
+    const out = {};
+    for (const n of REMEMBERED) { const el = form.elements[n]; if (el && el.type !== "hidden") out[n] = el.type === "checkbox" ? el.checked : el.value; }
+    store.set(`look.${key}`, out);
   });
 }
 
-const profile = () => $("#profile").value;
-
-// ---------- tabs ----------
-$$(".tab").forEach(t => t.addEventListener("click", () => {
-  $$(".tab").forEach(x => x.setAttribute("aria-selected", String(x === t)));
-  $$(".pane").forEach(p => { p.hidden = p.id !== `pane-${t.dataset.tab}`; });
-}));
-
-// ---------- candidates ----------
-async function loadProfiles() {
-  const list = await (await api("/api/profiles")).json();
-  const sel = $("#profile"), keep = sel.value;
-  sel.innerHTML = list.length ? "" : `<option value="">No candidates yet</option>`;
-  for (const p of list) {
-    const o = new Option(`${p.name}${p.consent ? "" : " (no consent)"}`, p.slug);
-    o.disabled = !p.consent; sel.append(o);
-  }
-  if ([...sel.options].some(o => o.value === keep && !o.disabled)) sel.value = keep;
-  const ul = $("#people-list");
-  ul.innerHTML = list.length ? "" : `<li class="meta">Nobody yet. Print a form, then add the candidate here.</li>`;
-  for (const p of list) {
-    const li = document.createElement("li");
-    li.innerHTML = `<strong></strong>
-      ${p.sample_line ? `<img alt="A line of their handwriting" src="/api/profiles/${p.slug}/lines/${p.sample_line}.png">` : ""}
-      <span class="meta"></span>`;
-    $("strong", li).textContent = p.name;
-    $(".meta", li).textContent = `${p.lines} sample lines, ${p.consent ? "consent on file" : "no consent recorded"}` +
-      (p.scored ? `, ${p.usable} usable as style references` : ", not tested yet");
-    if (p.consent) {
-      const b = Object.assign(document.createElement("button"), { className: "ghost", type: "button", textContent: p.scored ? "Re-test sample lines" : "Test sample lines" });
-      b.addEventListener("click", async () => {
-        b.disabled = true;
-        try {
-          const job = await (await api(`/api/profiles/${p.slug}/score`, { method: "POST" })).json();
-          await poll(job.id, j => { b.textContent = j.message || "Testing…"; });
-          await loadProfiles();
-        } catch (e) { b.textContent = e.message; b.disabled = false; }
-      });
-      li.append(b);
-    }
-    ul.append(li);
-  }
+function say(el, text, bad = false) {
+  const msg = el.matches(".msg") ? el : $(".msg", el);
+  msg.className = bad ? "msg warn" : "msg"; msg.textContent = text;
 }
 
-$("#form-download").addEventListener("submit", async e => {
-  e.preventDefault();
-  const res = await api("/api/form", { method: "POST", body: new FormData(e.target) });
-  saveBlob(await res.blob(), `sample-form-${e.target.elements.name.value || "candidate"}.pdf`);
+function duration(s) {
+  s = Math.max(1, Math.round(s));
+  if (s < 90) return plural(s, "second");
+  const m = Math.round(s / 60);
+  if (m < 90) return plural(m, "minute");
+  const h = Math.floor(m / 60), r = m % 60;
+  return r ? `${h} h ${r} min` : `${h} hours`;
+}
+const between = ([lo, hi]) => (duration(lo) === duration(hi) ? `about ${duration(lo)}` : `between ${duration(lo)} and ${duration(hi)}`);
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const slugify = s => s.toLowerCase().normalize("NFKD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "");
+
+function button(cls, text, onClick) {
+  const b = Object.assign(document.createElement("button"), { type: "button", className: cls, textContent: text });
+  b.addEventListener("click", onClick);
+  return b;
+}
+
+// ---------- the look: size, pen, spacing, ink, alignment, wobble ----------
+const ICON = {
+  thin: `<svg viewBox="0 0 20 16" aria-hidden="true"><path d="M2 12C7 3 12 3 18 10" stroke-width="1"/></svg>`,
+  thick: `<svg viewBox="0 0 20 16" aria-hidden="true"><path d="M2 12C7 3 12 3 18 10" stroke-width="3.2"/></svg>`,
+  tight: `<svg viewBox="0 0 20 16" aria-hidden="true"><path d="M3 6.5h14M3 9.5h14"/></svg>`,
+  loose: `<svg viewBox="0 0 20 16" aria-hidden="true"><path d="M3 2.5h14M3 13.5h14"/></svg>`,
+  left: `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3h12M2 6.5h7M2 10h12M2 13.5h7"/></svg>`,
+  centre: `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3h12M4.5 6.5h7M2 10h12M4.5 13.5h7"/></svg>`,
+  right: `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3h12M7 6.5h7M2 10h12M7 13.5h7"/></svg>`,
+};
+const INKS = [["#1f3a8a", "Blue-black"], ["#2147c4", "Blue"], ["#1a1a1a", "Black"]];
+const SHOW = { pt: v => `${v} pt`, pen: v => (v < 0.3 ? "Fine" : v < 0.7 ? "Medium" : "Bold"), x: v => `${Number(v).toFixed(1)}×` };
+
+function lookTools({ size = 14, sizeRange = [8, 36], spacing = true, spacingClass = "", align = true }) {
+  const tool = (cap, out, body, cls = "") => `<div class="tool ${cls}"><span class="cap">${cap} ${out}</span>${body}</div>`;
+  return [
+    tool("Size", `<output data-for="size_pt" data-show="pt"></output>`,
+      `<div class="slide"><span class="glyph small" aria-hidden="true">A</span><input name="size_pt" type="range" min="${sizeRange[0]}" max="${sizeRange[1]}" step="0.5" value="${size}" aria-label="Writing size"><span class="glyph big" aria-hidden="true">A</span></div>`),
+    tool("Pen", `<output data-for="pen" data-show="pen"></output>`,
+      `<div class="slide">${ICON.thin}<input name="pen" type="range" min="0" max="1" step="0.05" value="0.5" aria-label="Pen thickness">${ICON.thick}</div>`),
+    spacing ? tool("Line spacing", `<output data-for="spacing" data-show="x"></output>`,
+      `<div class="slide">${ICON.tight}<input name="spacing" type="range" min="1" max="3" step="0.1" value="1.6" aria-label="Line spacing">${ICON.loose}</div>`, spacingClass) : "",
+    tool("Ink", "", `<div class="swatches">${INKS.map(([c, n]) =>
+      `<button type="button" class="swatch" data-colour="${c}" style="--c:${c}" title="${n}" aria-label="${n} ink"></button>`).join("")}
+      <label class="swatch custom" title="Any other colour"><input name="colour" type="color" value="#1f3a8a" aria-label="Another ink colour"></label></div>`),
+    align ? tool("Align", "", `<div class="seg">${["left", "centre", "right"].map(a =>
+      `<label title="Align ${a}"><input type="radio" name="align" value="${a}"${a === "left" ? " checked" : ""} aria-label="Align ${a}">${ICON[a]}</label>`).join("")}</div>`) : "",
+    tool("Natural wobble", "", `<label class="switch" title="Each line tilts and drifts a little, as real handwriting does"><input name="natural" type="checkbox" checked aria-label="Natural wobble"><span aria-hidden="true"></span></label>`),
+  ].join("");
+}
+
+function bindLook(form) {
+  $$("output[data-for]", form).forEach(o => {
+    const input = form.elements[o.dataset.for];
+    const show = () => { o.value = SHOW[o.dataset.show](input.value); };
+    input.addEventListener("input", show); show();
+  });
+  const colour = form.elements.colour, swatches = $$(".swatch[data-colour]", form);
+  const sync = () => {
+    const c = colour.value.toLowerCase();
+    swatches.forEach(b => b.setAttribute("aria-pressed", String(b.dataset.colour === c)));
+    const custom = $(".swatch.custom", form);
+    custom.classList.toggle("on", !swatches.some(b => b.dataset.colour === c));
+    custom.style.setProperty("--c", c);
+  };
+  swatches.forEach(b => b.addEventListener("click", () => {
+    colour.value = b.dataset.colour;
+    for (const type of ["input", "change"]) colour.dispatchEvent(new Event(type, { bubbles: true }));
+  }));
+  colour.addEventListener("input", sync); sync();
+}
+
+// ---------- tabs ----------
+const currentTab = () => ($(".tab[aria-selected=true]") || {}).dataset?.tab;
+function showTab(name) {
+  $$(".tab").forEach(t => t.setAttribute("aria-selected", String(t.dataset.tab === name)));
+  $$(".pane").forEach(p => { p.hidden = p.id !== `pane-${name}`; });
+  history.replaceState(null, "", `#${name}`);
+  syncBanner();
+  if (name === "write") { fitScale(true); drawCanvas(); }
+}
+$$(".tab").forEach(t => t.addEventListener("click", () => showTab(t.dataset.tab)));
+window.addEventListener("hashchange", () => { const t = location.hash.slice(1); if ($(`.tab[data-tab="${t}"]`)) showTab(t); });
+document.addEventListener("click", e => { const g = e.target.closest("[data-goto]"); if (g) showTab(g.dataset.goto); });
+
+// ---------- which font ----------
+const profile = () => $("#profile").value;
+const ready = () => state.profiles.filter(p => p.ready);
+const syncBanner = () => { $("#no-fonts").hidden = ready().length > 0 || currentTab() === "fonts"; };
+
+async function loadProfiles(select) {
+  state.profiles = await (await api("/api/profiles")).json();
+  const sel = $("#profile"), keep = select || sel.value || store.get("profile", "");
+  sel.innerHTML = "";
+  if (!ready().length) sel.append(new Option("No fonts yet", ""));
+  for (const p of state.profiles) {
+    const o = new Option(p.name + (p.ready ? "" : " (not usable yet)"), p.slug);
+    o.disabled = !p.ready; sel.append(o);
+  }
+  const pick = [...sel.options].find(o => o.value === keep && !o.disabled) || [...sel.options].find(o => !o.disabled);
+  if (pick) sel.value = pick.value;
+  sel.disabled = !ready().length;
+  renderFonts(); syncBanner(); syncReplace(); markStale(); syncRun();
+}
+function useFont(slug) {
+  $("#profile").value = slug; store.set("profile", slug);
+  renderFonts(); markStale(); checkSoon();
+}
+$("#profile").addEventListener("change", () => useFont(profile()));
+
+// ---------- fonts ----------
+function renderFonts() {
+  const ul = $("#font-list");
+  ul.innerHTML = "";
+  if (!state.profiles.length) {
+    ul.innerHTML = `<li class="meta">No fonts yet. Make the first one with the form on the right.</li>`;
+    return;
+  }
+  state.profiles.forEach(p => ul.append(fontCard(p)));
+}
+
+function fontCard(p) {
+  const li = Object.assign(document.createElement("li"), { className: `person${p.slug === profile() ? " current" : ""}` });
+  li.innerHTML = `<div class="person-head"><strong></strong>${p.slug === profile() ? `<span class="badge ok">In use</span>`
+      : p.ready ? "" : `<span class="badge warn">Not usable yet</span>`}</div>
+    ${p.sample_line ? `<img alt="" src="/api/profiles/${p.slug}/lines/${p.sample_line}.png">` : ""}
+    <p class="meta lines"></p><div class="actions"></div><p class="msg" role="status"></p>`;
+  $("strong", li).textContent = p.name;
+  $(".lines", li).textContent = !p.lines ? "No sample lines, so this font can't write yet."
+    : p.scored ? `${p.lines} sample lines, ${p.usable} of them good to copy from.`
+    : `${p.lines} sample lines, not checked yet. Checking finds the lines that copy best and takes a few minutes.`;
+  const acts = $(".actions", li);
+  if (p.ready && p.slug !== profile()) acts.append(button("ghost", "Use this font", () => { useFont(p.slug); showTab("write"); }));
+  if (p.lines) acts.append(checkLinesButton(p, li));
+  return li;
+}
+
+function checkLinesButton(p, li) {
+  const b = button("linkish", p.scored ? "Check the sample lines again" : "Check the sample lines", async () => {
+    b.disabled = true;
+    try {
+      const job = await (await api(`/api/profiles/${p.slug}/score`, { method: "POST" })).json();
+      await poll(job.id, j => { b.textContent = j.status === "queued" ? "Waiting for the writer to be free…" : `Checking… ${Math.round(j.progress * 100)}%`; });
+      await loadProfiles();
+    } catch (e) { b.disabled = false; b.textContent = "Check the sample lines"; say(li, e.message, true); }
+  });
+  return b;
+}
+
+// ---------- make a font ----------
+const af = $("#add-form"), ae = af.elements;
+const LETTER_LINES = $("#letter-lines").innerHTML;
+
+function syncSource() {
+  const letter = ae.source.value === "letter";
+  $$(".src-letter", af).forEach(el => { el.hidden = !letter; });
+  $$(".src-form", af).forEach(el => { el.hidden = letter; });
+}
+function syncReplace() {
+  const taken = state.profiles.find(p => p.slug === slugify(ae.name.value));
+  $("#replace").hidden = !taken;
+  if (!taken) ae.force.checked = false;
+  else $("#replace span").textContent = `There's already a font called ${taken.name}. Tick to replace it.`;
+}
+function resetAddForm() {
+  af.reset();
+  $("#letter-lines").innerHTML = LETTER_LINES;
+  syncSource(); syncReplace();
+}
+$$('input[name="source"]', af).forEach(r => r.addEventListener("change", syncSource));
+ae.name.addEventListener("input", () => {
+  const remembered = store.get("forms", {})[ae.name.value.trim().toLowerCase()];
+  if (remembered && !ae.local_words.value) ae.local_words.value = remembered;
+  syncReplace();
 });
 
-const up = $("#form-upload");
-up.elements.consent_date.valueAsDate = new Date();
-$$('input[name="source"]', up).forEach(r => r.addEventListener("change", () => {
-  const letter = up.elements.source.value === "letter";
-  $$(".src-letter", up).forEach(el => { el.hidden = !letter; });
-  $$(".src-form", up).forEach(el => { el.hidden = letter; });
-}));
-up.addEventListener("submit", async e => {
+$("#download-form").addEventListener("click", async () => {
+  const name = ae.name.value.trim();
+  if (!name) { say(af, "Type the font's name first: it's printed on the sheet.", true); ae.name.focus(); return; }
+  const forms = store.get("forms", {});
+  forms[name.toLowerCase()] = ae.local_words.value;  // so the upload later uses the same place names
+  store.set("forms", forms);
+  const fd = new FormData(); fd.set("name", name); fd.set("local_words", ae.local_words.value);
+  try {
+    saveBlob(await (await api("/api/form", { method: "POST", body: fd })).blob(), `sample-sheet-${slugify(name) || "font"}.pdf`);
+    say(af, "Sample sheet downloaded. Print it, have it filled in, then come back with a photo or scan.");
+  } catch (e) { say(af, e.message, true); }
+});
+
+ae.pdf.addEventListener("change", async () => {
+  const box = $("#letter-lines"), file = ae.pdf.files[0];
+  if (!file) return;
+  box.innerHTML = `<p class="status" role="status">Finding the lines of handwriting…</p><div class="bar"><i></i></div>`;
+  const fd = new FormData(); fd.set("pdf", file);
+  try {
+    const job = await (await api("/api/letter/lines", { method: "POST", body: fd })).json();
+    const done = await poll(job.id, j => {
+      $(".status", box).textContent = j.status === "queued" ? "Waiting for the writer to finish another job…" : j.message || "Reading the letter…";
+      $(".bar i", box).style.width = `${Math.round(j.progress * 100)}%`;
+    });
+    showLetterLines(done.result.lines);
+  } catch (e) { box.innerHTML = `<p class="warn"></p>`; $(".warn", box).textContent = e.message; }
+});
+
+function showLetterLines(lines) {
+  const box = $("#letter-lines");
+  box.innerHTML = `<p class="hint">Found ${plural(lines.length, "line")} and read each one. Check every reading against its picture and correct any mistakes: the font learns from these, so they must match exactly. Tick Skip for anything that isn't handwriting, like a printed letterhead or a signature.</p>
+    <ol class="letter-lines"></ol>
+    <details class="paste"><summary>Or paste the letter's text instead</summary>
+      <textarea rows="6" aria-label="The letter's text, one line per row"></textarea>
+      <button type="button" class="ghost">Fill in the lines</button><p class="msg"></p></details>`;
+  const ol = $("ol", box);
+  for (const l of lines) {
+    const li = document.createElement("li");
+    li.dataset.index = l.index;
+    li.innerHTML = `<img alt=""><input type="text" aria-label="What line ${l.index + 1} says"><label class="check"><input type="checkbox"> Skip</label>`;
+    $("img", li).src = l.image;
+    const text = $("input[type=text]", li);
+    text.value = l.guess;
+    text.placeholder = l.guess ? "" : "Couldn't read this line: type what it says";
+    text.addEventListener("input", () => li.classList.add("corrected"), { once: true });
+    $("input[type=checkbox]", li).addEventListener("change", e => { li.classList.toggle("skipped", e.target.checked); });
+    ol.append(li);
+  }
+  $(".paste button", box).addEventListener("click", () => {
+    const texts = $(".paste textarea", box).value.split("\n").map(t => t.trim()).filter(Boolean);
+    const inputs = $$("li:not(.skipped) input[type=text]", ol);
+    inputs.forEach((inp, i) => { if (texts[i] !== undefined) inp.value = texts[i]; });
+    say($(".paste", box), texts.length === inputs.length ? "Filled in. Check each line matches its picture."
+      : `You pasted ${plural(texts.length, "line")} for ${plural(inputs.length, "line")} of handwriting, so check they line up.`, texts.length !== inputs.length);
+  });
+}
+
+af.addEventListener("submit", async e => {
   e.preventDefault();
-  const msg = $("#upload-msg"), btn = $("button[type=submit]", up);
-  const letter = up.elements.source.value === "letter";
-  const fd = new FormData(up);
-  fd.set("force", up.elements.force.checked ? "true" : "false");
-  if (letter && !up.elements.pdf.files.length) { msg.textContent = "Choose the scanned letter PDF."; return; }
-  if (!letter && !up.elements.image.files.length) { msg.textContent = "Choose the photo or scan of the form."; return; }
-  btn.disabled = true; msg.className = "msg"; msg.textContent = "Reading the handwriting…";
+  const letter = ae.source.value === "letter", btn = $("button[type=submit]", af), name = ae.name.value.trim();
+  const fd = new FormData();
+  fd.set("name", name); fd.set("slug", slugify(name));
+  fd.set("force", ae.force.checked ? "true" : "false");
+  if (letter) {
+    const rows = $$("#letter-lines li");
+    if (!ae.pdf.files.length || !rows.length) return say(af, "Choose the scanned letter (PDF), then check what each line says.", true);
+    const blank = rows.find(li => !li.classList.contains("skipped") && !$("input[type=text]", li).value.trim());
+    if (blank) { $("input[type=text]", blank).focus(); return say(af, `Type what line ${Number(blank.dataset.index) + 1} says, or tick Skip.`, true); }
+    fd.set("pdf", ae.pdf.files[0]);
+    fd.set("transcript", rows.filter(li => !li.classList.contains("skipped")).map(li => $("input[type=text]", li).value.trim()).join("\n"));
+    fd.set("exclude", rows.filter(li => li.classList.contains("skipped")).map(li => li.dataset.index).join(" "));
+  } else {
+    if (!ae.image.files.length) return say(af, "Choose the photo or scan of the filled-in sample sheet.", true);
+    fd.set("image", ae.image.files[0]);
+    fd.set("local_words", ae.local_words.value);
+  }
+  btn.disabled = true; say(af, "Learning the handwriting…");
   try {
     const r = await (await api(letter ? "/api/profiles/from-letter" : "/api/profiles/from-form", { method: "POST", body: fd })).json();
-    msg.textContent = `Added ${r.slug} with ${r.lines} sample lines. Test their sample lines next.`;
-    await loadProfiles();
-  } catch (err) { msg.className = "msg warn"; msg.textContent = err.message; }
+    resetAddForm();
+    await loadProfiles(r.slug);
+    useFont(r.slug);
+    say(af, `Made the font ${name} from ${plural(r.lines, "sample line")}. It's now the font in use. Checking its sample lines (in the list) can improve the likeness.`);
+  } catch (err) { say(af, err.message, true); }
   finally { btn.disabled = false; }
 });
 
-// ---------- shared writing flow ----------
-function renderResult(box, data, kind) {
-  const flagged = data.flagged;
-  box.innerHTML = `
-    <ul class="flags">${data.lines.map(l => `<li class="${l.flagged ? "bad" : ""}"></li>`).join("")}</ul>
-    ${data.overflow ? `<p class="warn">The writing spills outside the box. Make the size smaller or the box bigger.</p>` : ""}
-    <div class="downloads">
-      <button type="button" class="ghost" data-fmt="svg">Download SVG</button>
-      <button type="button" class="ghost" data-fmt="pdf">Download PDF</button>
-      <button type="button" class="ghost" data-fmt="png">Download PNG</button>
-      ${flagged ? `<label class="check"><input type="checkbox" class="anyway"> Export anyway</label>` : ""}
-    </div><p class="msg" role="status"></p>`;
-  $$(".flags li", box).forEach((li, i) => {
-    const l = data.lines[i];
-    li.textContent = l.flagged ? `“${l.text}” (read as “${l.recognized}”)` : `“${l.text}”`;
-  });
-  $$("button[data-fmt]", box).forEach(b => b.addEventListener("click", async () => {
-    const st = state[kind];
-    const anyway = $(".anyway", box);
-    try {
-      const res = await postJSON(`/api/jobs/${st.job}/export`, { fmt: b.dataset.fmt, settings: st.settings(), allow_flagged: !!(anyway && anyway.checked) });
-      saveBlob(await res.blob(), `${kind === "env" ? "envelope" : "handwriting"}.${b.dataset.fmt}`);
-    } catch (e) { $(".msg", box).textContent = e.message; $(".msg", box).className = "msg warn"; }
-  }));
+// ---------- writing a piece (Write and Envelope tabs) ----------
+const wf = $("#write-form"), ef = $("#env-form");
+const FONT_CHANGED = "You've picked a different font since this was written.";
+const kinds = {
+  write: {
+    form: wf, sheet: $("#sheet-write"), result: $("#result-write"), file: "handwriting",
+    start: () => postJSON("/api/write", { profile: profile(), text: wf.elements.text.value, settings: settingsFrom(wf) }),
+    sig: () => [profile(), wf.elements.text.value, wf.elements.box_w.value],
+    why: [FONT_CHANGED, "You've changed the text since this was written.", "The writing area is a different width now (paper or margins), so the text needs wrapping again."],
+  },
+  env: {
+    form: ef, sheet: $("#sheet-env"), result: $("#result-env"), file: "envelope",
+    start: () => postJSON("/api/envelope", {
+      profile: profile(), name_lines: [ef.elements.name.value], street_lines: [ef.elements.a1.value, ef.elements.a2.value],
+      town: ef.elements.town.value, postcode: ef.elements.postcode.value, envelope: ef.elements.envelope.value,
+      settings: settingsFrom(ef),
+    }),
+    sig: () => [profile(), ["name", "a1", "a2", "town", "postcode"].map(n => ef.elements[n].value).join("\n"), ef.elements.envelope.value],
+    why: [FONT_CHANGED, "You've changed the address since this was written.", "You've picked a different envelope size since this was written."],
+  },
+};
+
+function markStale() {
+  for (const [kind, k] of Object.entries(kinds)) {
+    const was = state[kind]?.sig, now = k.sig(), i = was ? was.findIndex((v, j) => v !== now[j]) : -1;
+    const banner = $(".stale", k.form);
+    banner.hidden = i < 0;
+    if (i >= 0) $(".why", banner).textContent = k.why[i];
+  }
+}
+
+function setBusy(kind, on) {
+  const k = kinds[kind];
+  $$(".controls button", k.form).forEach(b => { b.disabled = on; });
+  k.sheet.classList.toggle("busy", on);
+  if (kind === "write") {
+    $(".lines", k.sheet).inert = on;
+    if (on) $(".takebar", cv).hidden = true;
+  }
+  if (on) {
+    k.result.innerHTML = `<p class="status" role="status"><span class="what">Starting…</span> <span class="time"></span></p><div class="bar busy"><i></i></div>`;
+  }
 }
 
 function showSvg(kind, data) {
-  if (kind === "write") {
-    const sheet = $("#sheet-write");
-    sheet.style.aspectRatio = `${data.box.w} / ${data.box.h}`;
-    sheet.innerHTML = data.svg;
-  } else {
-    const env = $("#sheet-env"), p = data.page;
-    env.style.aspectRatio = `${p.w} / ${p.h}`;
-    env.innerHTML = `<span class="stamp" aria-hidden="true"></span><div class="addr"></div>`;
-    Object.assign($(".addr", env).style, {
-      left: `${(p.x / p.w) * 100}%`, top: `${(p.y / p.h) * 100}%`,
-      width: `${(data.box.w / p.w) * 100}%`, height: `${(data.box.h / p.h) * 100}%`,
-    });
-    $(".addr", env).innerHTML = data.svg;
+  if (kind === "write") { $(".ink", kinds.write.sheet).innerHTML = data.svg; return; }
+  placeOnEnvelope(kinds.env.sheet, data);
+}
+
+// Put a written address block (page and box in mm) on an envelope drawn on screen.
+function placeOnEnvelope(env, data) {
+  const p = data.page, addr = $(".addr", env);
+  env.style.aspectRatio = `${p.w} / ${p.h}`;
+  addr.classList.remove("guide");
+  Object.assign(addr.style, {
+    left: `${(p.x / p.w) * 100}%`, top: `${(p.y / p.h) * 100}%`,
+    width: `${(data.box.w / p.w) * 100}%`, height: `${(data.box.h / p.h) * 100}%`, fontSize: "",
+  });
+  addr.innerHTML = data.svg;
+}
+
+async function render(kind) {
+  const data = await (await postJSON(`/api/jobs/${state[kind].job}/render`, settingsFrom(kinds[kind].form))).json();
+  if (kind === "write") { showPiece(data); return data; }
+  showSvg(kind, data);
+  $(".overflow", kinds[kind].result)?.toggleAttribute("hidden", !data.overflow);
+  return data;
+}
+
+async function runWrite(kind, how = "write") {
+  const k = kinds[kind];
+  if (!profile()) {
+    k.result.innerHTML = `<p class="warn">Choose a handwriting font first. If there are none, make one on the Fonts tab.</p>`;
+    return;
   }
-}
-
-async function runWrite(kind, form, start) {
-  const resultBox = kind === "write" ? $("#result-write") : $("#result-env");
-  const btns = $$("button", form);
-  if (!profile()) { resultBox.innerHTML = `<p class="warn">Add a candidate with consent first (Candidates tab).</p>`; return; }
-  btns.forEach(b => { b.disabled = true; });
-  resultBox.innerHTML = `<p class="status" role="status">Starting…</p><div class="bar"><i></i></div>`;
+  if (how === "again") k.form.elements.seed.value = Number(k.form.elements.seed.value) + 1;
+  const sig = how === "retry" ? state[kind].sig : k.sig();
+  if (kind === "write" && how !== "retry") lines.sel = -1;
+  setBusy(kind, true);
   try {
-    const job = await (await start()).json();
-    await poll(job.id, j => { $(".status", resultBox).textContent = j.message || "Working…"; });
-    state[kind] = { job: job.id, settings: () => settingsFrom(form) };
-    const data = await (await postJSON(`/api/jobs/${job.id}/render`, settingsFrom(form))).json();
-    showSvg(kind, data);
-    renderResult(resultBox, data, kind);
+    const started = how === "retry" ? await api(`/api/jobs/${state[kind].job}/retry`, { method: "POST" }) : await k.start();
+    const job = await started.json();
+    const done = await poll(job.id, j => {
+      $(".what", k.result).textContent = j.status === "queued" ? "Waiting for the writer to finish another job…" : j.message || "Working…";
+      $(".time", k.result).textContent = j.elapsed >= 2 ? `(${Math.round(j.elapsed)} s)` : "";
+    });
+    const piece = done.result?.piece || job.id;  // a new take keeps the piece's own id
+    state[kind] = { job: piece, sig };
+    const data = await (await postJSON(`/api/jobs/${piece}/render`, settingsFrom(k.form))).json();
+    if (kind === "write") showPiece(data, how === "retry");
+    else { renderResult(kind, data, how === "retry"); showSvg(kind, data); }
+    $(".again", k.form).hidden = false;
   } catch (e) {
-    resultBox.innerHTML = `<p class="warn"></p>`; $(".warn", resultBox).textContent = e.message;
-  } finally { btns.forEach(b => { b.disabled = false; }); }
+    k.result.innerHTML = `<p class="warn"></p>`; $(".warn", k.result).textContent = e.message;
+  } finally { setBusy(kind, false); markStale(); }
 }
 
-function liveRerender(kind, form) {
-  let t;
-  $$(".live input, .live select, input[name=size_pt], input[name=spacing]", form).forEach(el => el.addEventListener("input", () => {
-    if (!state[kind]) return;
-    clearTimeout(t);
-    t = setTimeout(async () => {
-      try { showSvg(kind, await (await postJSON(`/api/jobs/${state[kind].job}/render`, settingsFrom(form))).json()); } catch {}
-    }, 120);
+function renderResult(kind, data, afterRetry) {
+  const k = kinds[kind], box = k.result, n = data.lines.length, bad = data.lines.filter(l => l.flagged);
+  box.innerHTML = `
+    <div class="check-summary ${bad.length ? "warn" : "ok"}"><p class="headline"></p><ul class="flags"></ul></div>
+    <p class="warn overflow" hidden>The writing runs outside the box. Drag the box bigger or make the size smaller. If you make it wider, press <b>Write it</b> again so the text wraps to the new width.</p>
+    ${kind === "write" ? `<p class="fit-row"><button type="button" class="linkish fit" hidden></button></p>` : ""}
+    <div class="downloads">
+      <button type="button" class="dl" data-fmt="pdf"><b>Download PDF</b><span>For printing or the mailing house</span></button>
+      <button type="button" class="dl" data-fmt="svg"><b>Download SVG</b><span>For Canva and other design tools</span></button>
+      <button type="button" class="dl" data-fmt="png"><b>Download PNG</b><span>An image with a see-through background</span></button>
+    </div>
+    <p class="msg" role="status"></p>`;
+  $(".overflow", box).hidden = !data.overflow;
+  const head = $(".headline", box);
+  if (!bad.length) {
+    head.textContent = `${n === 1 ? "The line reads" : `All ${n} lines read`} back correctly${afterRetry ? " now" : ""}.`;
+  } else {
+    head.textContent = `${bad.length === n ? (n === 1 ? "The line" : `All ${n} lines`) : `${bad.length} of ${n} lines`} didn't read back as written, so ${bad.length === 1 ? "it" : "each"} may have a missing or wrong letter${afterRetry ? ", even after rewriting" : ""}:`;
+    for (const l of bad) {
+      const li = document.createElement("li");
+      li.textContent = `“${l.text}” was read as “${l.recognized || "nothing"}”`;
+      $(".flags", box).append(li);
+    }
+    const acts = Object.assign(document.createElement("div"), { className: "actions" });
+    acts.append(button("primary", bad.length === 1 ? "Rewrite that line" : `Rewrite those ${bad.length} lines`, () => runWrite(kind, "retry")));
+    acts.insertAdjacentHTML("beforeend", `<span class="hint">The lines that read back correctly are kept.</span>`);
+    $(".check-summary", box).append(acts);
+    $(".downloads", box).insertAdjacentHTML("beforebegin",
+      `<label class="check"><input type="checkbox" class="anyway"> I've checked the writing and it's right: allow downloads anyway</label>`);
+  }
+  const dls = $$("button[data-fmt]", box), anyway = $(".anyway", box);
+  const syncDl = () => dls.forEach(b => { b.disabled = !!anyway && !anyway.checked; });
+  anyway?.addEventListener("change", syncDl); syncDl();
+  dls.forEach(b => b.addEventListener("click", async () => {
+    try {
+      const res = await postJSON(`/api/jobs/${state[kind].job}/export`, { fmt: b.dataset.fmt, settings: settingsFrom(k.form), allow_flagged: !!anyway?.checked });
+      saveBlob(await res.blob(), `${k.file}.${b.dataset.fmt}`);
+    } catch (e) { say(box, e.message, true); }
   }));
 }
 
-// ---------- write ----------
-const wf = $("#write-form");
-bindOutputs(wf); liveRerender("write", wf);
-const startWrite = () => postJSON("/api/write", { profile: profile(), text: wf.elements.text.value, settings: settingsFrom(wf) });
-wf.addEventListener("submit", e => { e.preventDefault(); runWrite("write", wf, startWrite); });
-$("#write-again").addEventListener("click", () => { wf.elements.seed.value = Number(wf.elements.seed.value) + 1; runWrite("write", wf, startWrite); });
-
-// ---------- envelope ----------
-const ef = $("#env-form");
-bindOutputs(ef); liveRerender("env", ef);
-const startEnv = () => postJSON("/api/envelope", {
-  profile: profile(), name_lines: [ef.elements.name.value], street_lines: [ef.elements.a1.value, ef.elements.a2.value],
-  town: ef.elements.town.value, postcode: ef.elements.postcode.value, envelope: ef.elements.envelope.value,
-  settings: settingsFrom(ef),
+for (const [kind, k] of Object.entries(kinds)) {
+  $(".look", k.form).innerHTML = kind === "write" ? lookTools({}) : lookTools({ size: 16, sizeRange: [10, 30], spacing: false, align: false });
+  remember(k.form, kind);
+  bindLook(k.form);
+  k.form.addEventListener("submit", e => { e.preventDefault(); runWrite(kind); });
+  $(".again", k.form).addEventListener("click", () => runWrite(kind, "again"));
+  $(".rewrite", k.form).addEventListener("click", () => runWrite(kind));
+  k.form.addEventListener("input", markStale);
+  let t;
+  $$(".look input", k.form).forEach(el => el.addEventListener("input", () => {
+    if (!state[kind]) return;
+    if (el.name === "colour") $$("svg path", k.sheet).forEach(path => path.setAttribute("fill", el.value));
+    clearTimeout(t);
+    t = setTimeout(() => render(kind).catch(() => {}), 120);
+  }));
+}
+wf.elements.text.addEventListener("keydown", e => {
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); wf.requestSubmit(); }
 });
-ef.addEventListener("submit", e => { e.preventDefault(); runWrite("env", ef, startEnv); });
-$("#env-again").addEventListener("click", () => { ef.elements.seed.value = Number(ef.elements.seed.value) + 1; runWrite("env", ef, startEnv); });
-ef.elements.envelope.addEventListener("change", () => { $("#sheet-env").style.aspectRatio = { DL: "220/110", C5: "229/162", C6: "162/114" }[ef.elements.envelope.value]; });
 
-// ---------- merge ----------
-const mf = $("#merge-form");
-const syncMode = () => $$(".note-only", mf).forEach(el => { el.hidden = mf.elements.mode.value !== "letter"; });
-mf.elements.mode.addEventListener("change", syncMode); syncMode();
-mf.addEventListener("submit", async e => {
+// ---------- the Write tab's page: paper and margins, drawn to scale with rulers ----------
+const cv = $("#canvas-write"), OFF = 16, RULER = 24;
+const canvas = { scale: 0 };
+const PAPERS = { a6l: [148, 105], a6p: [105, 148], a5: [148, 210], a4: [210, 297], slip: [210, 99] };
+const SIDES = ["margin_t", "margin_r", "margin_b", "margin_l"];
+const mmOf = n => Math.max(0, Number(wf.elements[n].value) || 0);
+const clampPage = v => Math.round(Math.min(600, Math.max(20, v)));
+const pageSize = () => ({ w: clampPage(mmOf("page_w") || 148), h: clampPage(mmOf("page_h") || 210) });
+const margins = () => ({ t: mmOf("margin_t"), r: mmOf("margin_r"), b: mmOf("margin_b"), l: mmOf("margin_l") });
+const tidy = v => String(Math.round(v * 10) / 10);
+
+// The writing area is the paper less its margins; the text wraps to its width.
+function syncArea() {
+  const p = pageSize(), m = margins(), w = p.w - m.l - m.r, h = p.h - m.t - m.b;
+  wf.elements.box_w.value = tidy(Math.max(10, w));
+  wf.elements.box_h.value = tidy(Math.max(10, h));
+  const note = $(".area-note", wf), cramped = w < 10 || h < 10;
+  note.textContent = cramped ? "The margins leave almost no room to write. Make them smaller." : `Writing area ${tidy(w)} × ${tidy(h)} mm.`;
+  note.classList.toggle("warn", cramped);
+}
+
+function setPage(k, mm) {
+  wf.elements[k === "w" ? "page_w" : "page_h"].value = clampPage(mm);
+  matchPaper();
+  syncArea();
+}
+// Name the paper when its size is a known one, else call it custom.
+function matchPaper() {
+  const { w, h } = pageSize();
+  wf.elements.paper.value = Object.keys(PAPERS).find(k => PAPERS[k][0] === w && PAPERS[k][1] === h) || "custom";
+}
+
+let pageTyping;
+function pageChanged(now = false) {
+  syncArea(); fitScale(); drawCanvas(); markStale();
+  clearTimeout(pageTyping);
+  pageTyping = setTimeout(() => { if (state.write) render("write").catch(() => {}); }, now ? 0 : 300);
+}
+wf.elements.paper.addEventListener("change", () => {
+  const size = PAPERS[wf.elements.paper.value];
+  if (size) [wf.elements.page_w.value, wf.elements.page_h.value] = size;
+  pageChanged(true);
+});
+for (const n of ["page_w", "page_h"]) wf.elements[n].addEventListener("input", () => { matchPaper(); pageChanged(); });
+for (const n of SIDES) {
+  wf.elements[n].addEventListener("input", () => {
+    if (wf.elements.margins_same.checked) SIDES.forEach(o => { if (o !== n) wf.elements[o].value = wf.elements[n].value; });
+    pageChanged();
+  });
+}
+wf.elements.margins_same.addEventListener("change", () => {
+  if (wf.elements.margins_same.checked) SIDES.forEach(o => { wf.elements[o].value = wf.elements.margin_t.value; });
+  pageChanged(true);
+});
+syncArea();
+
+// Zoom so the page fits comfortably; only re-zoom when it no longer fits or has become tiny.
+function fitScale(force = false) {
+  const stage = $(".stage", cv), availW = stage.clientWidth - OFF - 56;
+  if (availW <= 0) return;
+  const { w, h } = pageSize(), availH = Math.max(260, window.innerHeight * 0.65), s = canvas.scale;
+  if (force || !s || w * s > availW || h * s > availH || w * s < availW * 0.25) {
+    canvas.scale = Math.max(0.5, Math.min(availW / w, availH / h, 6) * 0.85);
+  }
+}
+
+function drawCanvas() {
+  const s = canvas.scale, stage = $(".stage", cv), page = kinds.write.sheet;
+  if (!s || !stage.clientWidth) return;
+  const { w, h } = pageSize(), m = margins(), stageH = Math.max(h * s + OFF + 56, 220);
+  Object.assign(page.style, { left: `${OFF}px`, top: `${OFF}px`, width: `${w * s}px`, height: `${h * s}px` });
+  const area = $(".area", page), bw = Number(wf.elements.box_w.value), bh = Number(wf.elements.box_h.value);
+  Object.assign(area.style, { left: `${(m.l / w) * 100}%`, top: `${(m.t / h) * 100}%`, width: `${(bw / w) * 100}%`, height: `${(bh / h) * 100}%` });
+  area.classList.toggle("flush", !(m.t || m.r || m.b || m.l));
+  stage.style.height = `${stageH}px`;
+  drawRuler($(".ruler.h", cv), stage.clientWidth, w, s, true);
+  drawRuler($(".ruler.v", cv), stageH, h, s, false);
+  $(".dims", page).textContent = `${w} × ${h} mm`;
+  const [e, so] = [$(".handle.e", page), $(".handle.s", page)];
+  e.setAttribute("aria-valuenow", w); e.setAttribute("aria-valuetext", `${w} millimetres wide`);
+  so.setAttribute("aria-valuenow", h); so.setAttribute("aria-valuetext", `${h} millimetres tall`);
+  placeTakebar();
+}
+
+// A ruler in millimetres, like a word processor's: white where the page is, ticks every mm or so.
+function drawRuler(el, lengthPx, activeMm, s, across) {
+  const total = Math.floor((lengthPx - OFF) / s), step = s >= 4 ? 1 : s >= 2 ? 2 : 5;
+  const every = [10, 20, 50, 100].find(n => n * s >= 34) || 100;
+  let ticks = "", labels = "";
+  for (let mm = 0; mm <= total; mm += step) {
+    const p = (OFF + mm * s).toFixed(1), len = mm % every === 0 ? 9 : mm % 5 === 0 ? 6 : 3;
+    ticks += across ? `M${p} ${RULER}v-${len}` : `M${RULER} ${p}h-${len}`;
+    if (mm % every === 0) {
+      labels += across ? `<text x="${p}" y="9">${mm}</text>` : `<text x="9" y="${p}" transform="rotate(-90 9 ${p})">${mm}</text>`;
+    }
+  }
+  const a = (activeMm * s).toFixed(1), [W, H] = across ? [lengthPx, RULER] : [RULER, lengthPx];
+  const band = across ? `<rect class="band" x="${OFF}" y="0" width="${a}" height="${RULER}"/>`
+    : `<rect class="band" x="0" y="${OFF}" width="${RULER}" height="${a}"/>`;
+  el.innerHTML = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${band}<path d="${ticks}"/>${labels}</svg>`;
+}
+
+function boxChanged() {
+  fitScale(); drawCanvas(); markStale();
+  wf.dispatchEvent(new Event("change"));  // remembered for next time
+  if (state.write) render("write").catch(() => {});
+}
+
+for (const [cls, dir] of [["e", "w"], ["s", "h"], ["se", "wh"]]) {
+  const handle = $(`.handle.${cls}`, cv), page = kinds.write.sheet;
+  handle.addEventListener("pointerdown", e => {
+    e.preventDefault();
+    handle.setPointerCapture(e.pointerId);
+    const start = { x: e.clientX, y: e.clientY, ...pageSize() };
+    page.classList.add("dragging");
+    const move = ev => {
+      if (dir.includes("w")) setPage("w", start.w + (ev.clientX - start.x) / canvas.scale);
+      if (dir.includes("h")) setPage("h", start.h + (ev.clientY - start.y) / canvas.scale);
+      drawCanvas();
+    };
+    const end = () => {
+      handle.removeEventListener("pointermove", move);
+      page.classList.remove("dragging");
+      boxChanged();
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", end, { once: true });
+    handle.addEventListener("pointercancel", end, { once: true });
+  });
+  if (dir.length === 1) {
+    handle.addEventListener("keydown", e => {
+      const d = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[e.key];
+      if (!d) return;
+      e.preventDefault();
+      setPage(dir, pageSize()[dir] + d * (e.shiftKey ? 10 : 1));
+      boxChanged();
+    });
+  }
+}
+let resizing;
+window.addEventListener("resize", () => { clearTimeout(resizing); resizing = setTimeout(() => { fitScale(true); drawCanvas(); }, 150); });
+
+// On a custom-sized page, offer to make the page exactly as tall as the writing needs.
+function syncFit(data) {
+  const b = $(".fit", kinds.write.result);
+  if (!b) return;
+  const m = margins(), have = pageSize().h;
+  const want = clampPage(Math.ceil(data.content.h + 2 + m.t + m.b));
+  b.hidden = wf.elements.paper.value !== "custom" || !data.content.h || Math.abs(want - have) < 3;
+  b.textContent = want > have ? `Make the page taller to fit the writing (${want} mm)` : `Trim the page to the writing (${want} mm tall)`;
+  b.onclick = () => { setPage("h", want); boxChanged(); };
+}
+
+// ---------- the Write tab's lines: pick one, flip between its takes, or write a new take ----------
+const lines = { sel: -1, data: null, busy: false };
+const bar = $(".takebar", cv), use = $("#use-write");
+const pct = (mm, of) => `${(mm / of) * 100}%`;
+
+// The words the checker read differently, e.g. "Marine Prade" for "Marine Parade" -> ["Prade", "Parade"].
+function misread(text, got) {
+  const a = text.split(/\s+/).filter(Boolean), b = (got || "").split(/\s+/).filter(Boolean);
+  let i = 0, j = 0;
+  while (i < a.length && i < b.length && a[i] === b[i]) i++;
+  while (j < a.length - i && j < b.length - i && a[a.length - 1 - j] === b[b.length - 1 - j]) j++;
+  return [b.slice(i, b.length - j).join(" "), a.slice(i, a.length - j).join(" ")];
+}
+function verdict(l) {
+  if (!l.flagged) return "Reads back correctly";
+  if (!l.recognized) return "Couldn't be read back at all";
+  const [got, want] = misread(l.text, l.recognized);
+  if (!got) return `“${want}” seems to be missing`;
+  return want ? `Reads as “${got}”, not “${want}”` : `Reads as “${got}”`;
+}
+
+// Everything that changes when a piece is shown again: the ink, its lines, the tally, the downloads.
+function showPiece(data, afterRetry = false) {
+  showSvg("write", data);
+  if (lines.sel >= data.lines.length) lines.sel = -1;
+  drawLines(data);
+  const box = kinds.write.result, n = data.lines.length, bad = data.lines.filter(l => l.flagged).length;
+  box.innerHTML = `
+    <p class="tally ${bad ? "warn" : "ok"}"></p>
+    <div class="actions bulk" hidden></div>
+    <p class="warn overflow" hidden>The writing runs outside the box. Drag the box bigger or make the size smaller. If you make it wider, press <b>Write it</b> again so the text wraps to the new width.</p>
+    <p class="fit-row"><button type="button" class="linkish fit" hidden></button></p>
+    <p class="hint">Click a line to see its takes. Keys: <kbd>↑</kbd> <kbd>↓</kbd> choose a line, <kbd>←</kbd> <kbd>→</kbd> flip between takes, <kbd>R</kbd> new take.</p>`;
+  $(".tally", box).textContent = bad
+    ? `${plural(n, "line")} · ${bad} ${bad === 1 ? "needs" : "need"} a look${afterRetry ? ", even with a new take" : ""}. ${bad === 1 ? "It has" : "They have"} an orange mark.`
+    : `${plural(n, "line")} · ${n === 1 ? "it reads" : "every line reads"} back correctly${afterRetry ? " now" : ""}.`;
+  if (bad) {
+    const acts = $(".bulk", box);
+    acts.hidden = false;
+    acts.append(button("ghost", bad === 1 ? "New take of that line" : `New takes of those ${bad} lines`, () => runWrite("write", "retry")));
+    acts.insertAdjacentHTML("beforeend", `<span class="hint">The lines that read back correctly are kept.</span>`);
+  }
+  $(".overflow", box).hidden = !data.overflow;
+  syncFit(data);
+  use.hidden = false;
+  $(".anyway-row", use).hidden = !bad;
+  if (!bad) $(".anyway", use).checked = false;
+  syncDownloads();
+}
+
+function drawLines(data) {
+  lines.data = data;
+  const layer = $(".lines", kinds.write.sheet), refocus = layer.contains(document.activeElement);
+  const { w, h } = data.box;
+  layer.replaceChildren(...data.lines.map((l, i) => {
+    const b = data.line_boxes?.[i];
+    if (!b) return document.createComment("blank line");
+    const [x0, y0, x1, y1] = b, pad = Math.max(0.6, (y1 - y0) * 0.12);
+    const el = button("line", "", () => selectLine(i));
+    el.dataset.i = i;
+    el.classList.toggle("flagged", l.flagged);
+    el.classList.toggle("writing", lines.busy && i === lines.sel);
+    Object.assign(el.style, { top: pct(y0 - pad, h), height: pct(y1 - y0 + 2 * pad, h) });
+    el.setAttribute("aria-label", `Line ${i + 1}: ${l.text}. ${verdict(l)}. Take ${l.take + 1} of ${l.takes.length}.`);
+    if (l.flagged) {
+      const squiggle = Object.assign(document.createElement("span"), { className: "squiggle" });
+      Object.assign(squiggle.style, { left: pct(x0, w), width: pct(x1 - x0, w) });
+      el.append(squiggle);
+    }
+    return el;
+  }));
+  selectLine(lines.sel, refocus);
+}
+
+function selectLine(i, focus = false) {
+  const n = lines.data ? lines.data.lines.length : 0;
+  lines.sel = i < 0 || !n ? -1 : Math.min(n - 1, i);
+  for (const el of $$(".line", kinds.write.sheet)) {
+    const on = Number(el.dataset.i) === lines.sel;
+    el.classList.toggle("sel", on);
+    el.setAttribute("aria-pressed", String(on));
+    if (on && focus) el.focus();
+  }
+  placeTakebar();
+}
+
+// The takes bar sits just under the chosen line, or just over it if there's no room below.
+function placeTakebar() {
+  const d = lines.data, l = d?.lines[lines.sel], b = d?.line_boxes?.[lines.sel], page = kinds.write.sheet;
+  bar.hidden = !l || !b || page.classList.contains("busy");
+  if (bar.hidden) return;
+  $(".tb-count", bar).textContent = `Take ${l.take + 1} of ${l.takes.length}`;
+  const v = $(".tb-verdict", bar);
+  v.textContent = lines.busy ? "Writing a new take…" : verdict(l);
+  v.className = `tb-verdict ${lines.busy ? "" : l.flagged ? "bad" : "ok"}`;
+  $(".tb-prev", bar).disabled = $(".tb-next", bar).disabled = lines.busy || l.takes.length < 2;
+  $(".tb-new", bar).disabled = lines.busy;
+  const area = $(".area", page), stage = bar.parentElement, perMm = area.offsetHeight / d.box.h;
+  const left = page.offsetLeft + area.offsetLeft, top = page.offsetTop + area.offsetTop;
+  bar.style.left = `${left}px`;
+  bar.style.maxWidth = `${Math.max(240, stage.clientWidth - left - 8)}px`;
+  const below = top + b[3] * perMm + 10, above = top + b[1] * perMm - bar.offsetHeight - 10;
+  bar.style.top = `${below + bar.offsetHeight <= stage.offsetHeight || above < 0 ? below : above}px`;
+}
+
+async function flipTake(step) {
+  const l = lines.data?.lines[lines.sel];
+  if (!l || lines.busy || l.takes.length < 2) return;
+  const take = (l.take + step + l.takes.length) % l.takes.length;
+  try {
+    const res = await postJSON(`/api/jobs/${state.write.job}/lines/${lines.sel}/pick`, { take, settings: settingsFrom(wf) });
+    showPiece(await res.json());
+  } catch (e) { $(".tb-verdict", bar).textContent = e.message; }
+}
+
+async function newTake() {
+  const i = lines.sel;
+  if (i < 0 || lines.busy || !state.write) return;
+  lines.busy = true;
+  drawLines(lines.data);
+  try {
+    const job = await (await api(`/api/jobs/${state.write.job}/lines/${i}/new-take`, { method: "POST" })).json();
+    await poll(job.id, j => { if (j.status === "queued") $(".tb-verdict", bar).textContent = "Waiting for the writer to finish another job…"; });
+    lines.busy = false;
+    await render("write");
+  } catch (e) {
+    lines.busy = false;
+    drawLines(lines.data);
+    $(".tb-verdict", bar).textContent = e.message;
+  }
+}
+
+$(".lines", kinds.write.sheet).addEventListener("click", e => { if (e.target === e.currentTarget) selectLine(-1); });
+$(".tb-prev", bar).addEventListener("click", () => flipTake(-1));
+$(".tb-next", bar).addEventListener("click", () => flipTake(1));
+$(".tb-new", bar).addEventListener("click", newTake);
+cv.addEventListener("keydown", e => {
+  if (!lines.data || e.target.closest(".handle") || e.ctrlKey || e.metaKey || e.altKey) return;
+  const k = e.key, chosen = lines.sel >= 0;
+  if (k === "ArrowDown" || k === "ArrowUp") selectLine(chosen ? lines.sel + (k === "ArrowDown" ? 1 : -1) : 0, true);
+  else if (chosen && (k === "ArrowLeft" || k === "ArrowRight")) flipTake(k === "ArrowRight" ? 1 : -1);
+  else if (chosen && (k === "r" || k === "R")) newTake();
+  else if (chosen && k === "Escape") selectLine(-1);
+  else return;
   e.preventDefault();
-  const out = $("#merge-status"), btn = $("button[type=submit]", mf);
-  if (!profile()) { out.innerHTML = `<p class="warn">Add a candidate with consent first.</p>`; return; }
-  const fd = new FormData();
-  fd.set("profile", profile()); fd.set("mode", mf.elements.mode.value); fd.set("template", mf.elements.template.value);
-  fd.set("allow_flagged", mf.elements.allow_flagged.checked ? "true" : "false");
+});
+
+function syncDownloads() {
+  const blocked = !$(".anyway-row", use).hidden && !$(".anyway", use).checked;
+  $$("button[data-fmt]", use).forEach(b => { b.disabled = blocked; });
+}
+$(".anyway", use).addEventListener("change", syncDownloads);
+$$("button[data-fmt]", use).forEach(b => b.addEventListener("click", async () => {
+  try {
+    const res = await postJSON(`/api/jobs/${state.write.job}/export`, { fmt: b.dataset.fmt, settings: settingsFrom(wf), allow_flagged: $(".anyway", use).checked });
+    saveBlob(await res.blob(), `handwriting.${b.dataset.fmt}`);
+    say(use, "");
+  } catch (e) { say(use, e.message, true); }
+}));
+
+// ---------- the Envelope tab shows where and how the address will go before anything is written ----------
+function formatAddress() {
+  const el = ef.elements, clean = s => s.trim().replace(/[,.]+$/, "").trim();
+  const pc = el.postcode.value.replace(/\s+/g, "").toUpperCase();
+  return [el.name.value, el.a1.value, el.a2.value].map(clean).filter(Boolean)
+    .concat([clean(el.town.value).toUpperCase(), pc.length > 3 ? `${pc.slice(0, -3)} ${pc.slice(-3)}` : pc].filter(Boolean));
+}
+function drawGuide() {
+  if (state.env || !state.envelopes) return;  // once written, the handwriting stays until rewritten
+  const g = state.envelopes[ef.elements.envelope.value], sheet = kinds.env.sheet, addr = $(".addr", sheet);
+  sheet.style.aspectRatio = `${g.w} / ${g.h}`;
+  Object.assign(addr.style, {
+    left: `${(g.x / g.w) * 100}%`, top: `${(g.y / g.h) * 100}%`, width: `${(g.bw / g.w) * 100}%`, height: `${(g.bh / g.h) * 100}%`,
+    fontSize: `${(Number(ef.elements.size_pt.value) * 0.3528 / g.w) * 100}cqw`,
+  });
+  addr.replaceChildren(...formatAddress().map(line => Object.assign(document.createElement("div"), { textContent: line })));
+}
+ef.addEventListener("input", drawGuide);
+
+// ---------- mail merge ----------
+const mf = $("#merge-form");
+const merge = { check: null, mapping: null, speed: null, test: null, running: false };
+$(".look", mf).innerHTML = lookTools({ size: 16, spacingClass: "note-only", align: false });
+remember(mf, "merge");
+bindLook(mf);
+
+function syncMode() {
+  const letter = mf.elements.mode.value === "letter";
+  $$(".note-only", mf).forEach(el => { el.hidden = !letter; });
+  $("#mapping").hidden = letter || !merge.check;
+  $("#column-chips").hidden = !letter || !merge.check;
+}
+
+function mergeData(extra = {}) {
+  const fd = new FormData(), letter = mf.elements.mode.value === "letter";
+  fd.set("profile", profile());
+  fd.set("mode", mf.elements.mode.value);
+  fd.set("template", mf.elements.template.value);
+  fd.set("columns", !letter && merge.mapping ? JSON.stringify(merge.mapping) : "");
   fd.set("settings", JSON.stringify(settingsFrom(mf)));
   fd.set("recipients", mf.elements.recipients.files[0]);
-  btn.disabled = true;
-  out.innerHTML = `<p class="status" role="status">Starting…</p><div class="bar"><i></i></div>`;
+  for (const [k, v] of Object.entries(extra)) fd.set(k, v);
+  return fd;
+}
+
+let checkTimer;
+const NO_CHECK = $("#merge-check").innerHTML;
+function checkSoon(ms = 300, fresh = false) {
+  clearTimeout(checkTimer);
+  checkTimer = setTimeout(() => runCheck(fresh), ms);
+}
+async function runCheck(fresh) {
+  const out = $("#merge-check");
+  if (!mf.elements.recipients.files[0]) {
+    merge.check = null; out.innerHTML = NO_CHECK; syncMode(); syncRun(); return;
+  }
+  if (fresh) merge.mapping = null;
+  try {
+    merge.check = await (await api("/api/merge/preview", { method: "POST", body: mergeData() })).json();
+  } catch (e) {
+    merge.check = null; out.innerHTML = `<p class="warn"></p>`; $(".warn", out).textContent = e.message;
+    syncMode(); syncRun(); return;
+  }
+  if (!merge.mapping) merge.mapping = merge.check.mapping;
+  if (fresh) { renderMapping(); renderChips(); }
+  renderCheck(); syncMode(); syncRun();
+}
+
+// [role, label, most columns it can combine, hint]
+const ROLES = [
+  ["name", "Name", 3, "Put together with spaces, for example title, first name and surname."],
+  ["address", "Address lines", 6, "One line each, in this order."],
+  ["town", "Post town", 1], ["postcode", "Postcode", 1],
+];
+function renderMapping() {
+  const box = $("#mapping");
+  box.innerHTML = `<h3>Which column is which?</h3><p class="hint">Filled in from the column names. Change any that are wrong.</p>`;
+  for (const role of ROLES) {
+    const fs = Object.assign(document.createElement("fieldset"), { className: "map-row" });
+    box.append(fs);
+    mappingRow(fs, role);
+  }
+}
+function mappingRow(fs, [role, label, most, hint]) {
+  const chosen = [merge.mapping[role]].flat().filter(Boolean);
+  fs.innerHTML = `<legend>${label}</legend><div class="selects"></div>${hint ? `<p class="hint">${hint}</p>` : ""}`;
+  // one spare empty choice under multi-column fields, so another column can be added
+  for (let i = 0; i < Math.max(1, Math.min(most, chosen.length + (most > 1 ? 1 : 0))); i++) {
+    const sel = document.createElement("select");
+    sel.setAttribute("aria-label", most > 1 ? `${label}, column ${i + 1}` : label);
+    sel.append(new Option(i < chosen.length || most === 1 ? "(none)" : "(add another column)", ""),
+      ...merge.check.columns.map(c => new Option(c, c)));
+    sel.value = chosen[i] || "";
+    sel.addEventListener("change", () => {
+      const vals = $$("select", fs).map(s => s.value).filter(Boolean);
+      merge.mapping[role] = most > 1 ? vals : vals[0] || null;
+      if (most > 1) { mappingRow(fs, [role, label, most, hint]); $$("select", fs)[Math.min(i, vals.length)]?.focus(); }
+      checkSoon(0);
+    });
+    $(".selects", fs).append(sel);
+  }
+}
+
+function renderChips() {
+  const box = $("#column-chips"), ta = mf.elements.template;
+  box.innerHTML = `<span class="hint">Insert a column:</span>`;
+  for (const c of merge.check.columns) {
+    box.append(button("chip", c, () => {
+      const tag = `{{${c}}}`, at = ta.selectionStart ?? ta.value.length;
+      ta.setRangeText(tag, at, ta.selectionEnd ?? at, "end");
+      ta.focus(); ta.dispatchEvent(new Event("input", { bubbles: true }));
+    }));
+  }
+}
+
+function renderCheck() {
+  const c = merge.check, out = $("#merge-check"), letter = mf.elements.mode.value === "letter";
+  out.innerHTML = `<h2></h2><p class="summary"></p><ul class="problems errors"></ul><ul class="problems warnings"></ul>
+    <h3 class="samples-head">The first pieces, as they'll be written</h3><div class="samples"></div>
+    <p class="hint">Rows count from the first recipient, so the header row isn't counted.</p>`;
+  $("h2", out).textContent = `${plural(c.rows, "recipient")} in the spreadsheet`;
+  const lines = Number.isInteger(c.lines_per_piece) ? c.lines_per_piece : c.lines_per_piece.toFixed(1);
+  $(".summary", out).textContent = c.errors.length ? "Fix the problems below before producing the mailing."
+    : merge.speed ? `The trial took ${duration(merge.speed)} a piece, so all ${c.rows} should take about ${duration(merge.speed * c.rows)}.`
+    : `Writing them all should take ${between(c.estimate_s)} on this computer (about ${lines} lines a piece). A trial of the first 3 gives a better estimate.`;
+  for (const [cls, items] of [["errors", c.errors], ["warnings", c.warnings]]) {
+    for (const text of items) $(`.${cls}`, out).append(Object.assign(document.createElement("li"), { textContent: text }));
+  }
+  $(".samples-head", out).hidden = !c.samples.length;
+  for (const s of c.samples) {
+    const fig = Object.assign(document.createElement("figure"), { className: `piece ${letter ? "note" : "env"}` });
+    fig.innerHTML = `<figcaption></figcaption><div class="text"></div>`;
+    $("figcaption", fig).textContent = `Row ${s.row}`;
+    $(".text", fig).textContent = s.text;
+    $(".samples", out).append(fig);
+  }
+}
+
+function syncRun() {
+  const c = merge.check, ok = !!c && !c.errors.length && !!profile() && !merge.running;
+  $("#merge-run").disabled = $("#merge-test").disabled = !ok;
+  $("#merge-test").hidden = !!c && c.rows <= 3;
+  $("#merge-run").textContent = c && !c.errors.length ? `Produce all ${c.rows}` : "Produce the mailing";
+}
+
+mf.elements.mode.addEventListener("change", () => { syncMode(); checkSoon(0, true); });
+mf.elements.recipients.addEventListener("change", () => { merge.speed = null; checkSoon(0, true); });
+mf.elements.template.addEventListener("input", () => checkSoon());
+$$("input[name=box_w], input[name=size_pt]", mf).forEach(el => el.addEventListener("change", () => checkSoon()));
+syncMode();
+
+const tidyTrial = () => { if (merge.test) api(`/api/jobs/${merge.test}`, { method: "DELETE" }).catch(() => {}); merge.test = null; };
+$("#merge-test").addEventListener("click", () => startMerge(3));
+mf.addEventListener("submit", e => { e.preventDefault(); startMerge(0); });
+
+async function startMerge(limit) {
+  tidyTrial();
+  const fd = mergeData({ allow_flagged: mf.elements.allow_flagged.checked ? "true" : "false", limit: String(limit) });
   try {
     const job = await (await api("/api/merge", { method: "POST", body: fd })).json();
-    const done = await poll(job.id, j => { $(".status", out).textContent = j.message || "Working…"; $(".bar i", out).style.width = `${Math.round(j.progress * 100)}%`; });
-    const r = done.result;
-    out.innerHTML = `<h2>Mailing ready</h2>
-      <p>${r.pages} of ${r.rows} pieces in the PDF, in the same order as the CSV.</p>
-      ${r.flagged_rows.length ? `<p class="warn">${r.flagged_rows.length} piece(s) had a line that didn't read back correctly${mf.elements.allow_flagged.checked ? " (included)" : " and were left out"}. Rows: ${r.flagged_rows.map(f => f.row).join(", ")}.</p>` : ""}
-      <div class="downloads">
-        <a class="ghost button" href="/api/jobs/${job.id}/mailing.pdf">Download the mailing PDF</a>
-        <a class="ghost button" href="/api/jobs/${job.id}/manifest.csv">Download the manifest</a>
-        <button type="button" class="ghost" id="merge-delete">Delete these files</button>
-      </div>`;
-    $("#merge-delete").addEventListener("click", async () => { await api(`/api/jobs/${job.id}`, { method: "DELETE" }); out.innerHTML = `<p class="empty">Deleted the mailing files from this computer.</p>`; });
-  } catch (err) { out.innerHTML = `<p class="warn"></p>`; $(".warn", out).textContent = err.message; }
-  finally { btn.disabled = false; }
-});
+    if (!limit) store.set("mergeJob", job.id);
+    await watchMerge(job.id, limit);
+  } catch (e) {
+    const out = $("#merge-status");
+    out.hidden = false; out.innerHTML = `<p class="warn"></p>`; $(".warn", out).textContent = e.message;
+  }
+}
 
-loadProfiles().catch(e => { $("#people-list").textContent = e.message; });
+async function watchMerge(id, limit) {
+  const out = $("#merge-status");
+  merge.running = true; syncRun();
+  out.hidden = false;
+  out.innerHTML = `<h2>${limit ? `Trying the first ${limit}` : "Producing the mailing"}</h2>
+    <p class="status" role="status">Starting…</p><div class="bar"><i></i></div>
+    <div class="actions"><button type="button" class="ghost stop">Stop</button></div>
+    <p class="hint">${limit ? "" : "You can leave this page open or come back to it later: the work carries on."}</p>`;
+  const stop = $(".stop", out);
+  stop.hidden = !!limit;
+  stop.addEventListener("click", async () => {
+    stop.disabled = true; stop.textContent = "Stopping…";
+    try { await api(`/api/jobs/${id}/cancel`, { method: "POST" }); } catch {}
+  });
+  try {
+    const done = await poll(id, j => {
+      const left = j.progress > 0.02 && j.status === "running" ? (j.elapsed / j.progress) * (1 - j.progress) : 0;
+      $(".status", out).textContent = (j.status === "queued" ? "Waiting for the writer to finish another job" : j.message || "Working")
+        + (left && !j.cancelled ? `. About ${duration(left)} left.` : ".");
+      $(".bar i", out).style.width = `${Math.round(j.progress * 100)}%`;
+    });
+    if (done.status === "cancelled") { out.innerHTML = `<p class="empty">Stopped before anything was written.</p>`; store.drop("mergeJob"); }
+    else if (limit) showTrial(id, done.result);
+    else showMailing(id, done.result);
+  } catch (e) {
+    out.innerHTML = `<p class="warn"></p>`; $(".warn", out).textContent = e.message;
+    if (!limit) store.drop("mergeJob");
+  } finally { merge.running = false; syncRun(); }
+}
+
+function flaggedNote(r) {
+  if (!r.flagged_rows.length) return "";
+  const rows = r.flagged_rows.map(f => f.row).join(", "), included = r.pages === r.written;
+  return `${plural(r.flagged_rows.length, "piece")} had a line that failed the spelling check and ${included ? "are included" : "were left out"} (rows ${rows}).`;
+}
+
+function showTrial(id, r) {
+  merge.test = id;
+  merge.speed = r.seconds_per_piece;
+  const out = $("#merge-status");
+  out.innerHTML = `<h2>Trial: the first ${plural(r.rows, "piece")}</h2><p></p><p class="warn"></p><div class="trial"></div>
+    <p class="hint">Happy with these? Press <b>Produce all</b> to write the whole mailing.
+      <a href="/api/jobs/${id}/mailing.pdf">Download the trial PDF</a> to check how it prints.</p>`;
+  $("p", out).textContent = `Took ${duration(r.seconds_per_piece)} a piece.`;
+  $(".warn", out).textContent = flaggedNote(r);
+  for (const pv of r.previews) {
+    const fig = Object.assign(document.createElement("figure"), { className: "trial-piece" });
+    fig.innerHTML = `<figcaption>Row ${pv.row}</figcaption>`;
+    const paper = document.createElement("div");
+    if (pv.page.envelope) {
+      paper.className = "envelope";
+      paper.innerHTML = `<span class="stamp" aria-hidden="true"></span><div class="addr"></div>`;
+      placeOnEnvelope(paper, pv);
+    } else {
+      paper.className = "sheet";
+      paper.style.aspectRatio = `${pv.box.w} / ${pv.box.h}`;
+      paper.innerHTML = pv.svg;
+    }
+    fig.append(paper);
+    $(".trial", out).append(fig);
+  }
+  if (merge.check) renderCheck();
+}
+
+function showMailing(id, r) {
+  const out = $("#merge-status");
+  out.hidden = false;
+  out.innerHTML = `<h2>${r.stopped ? "Mailing stopped" : "Mailing ready"}</h2><p class="done"></p><p class="warn"></p>
+    <div class="downloads">
+      <a class="ghost button" href="/api/jobs/${id}/mailing.pdf">Download the mailing PDF</a>
+      <a class="ghost button" href="/api/jobs/${id}/manifest.csv">Download the manifest (CSV)</a>
+    </div>
+    <p class="hint">The manifest lists every row with its page in the PDF, or why it was left out.</p>
+    <button type="button" class="linkish delete">Delete these files from this computer</button>`;
+  $(".done", out).textContent = `${r.pages} of ${plural(r.rows, "piece")} are in the PDF, in the spreadsheet's order.`
+    + (r.stopped ? ` It was stopped after ${r.written}; the manifest marks the rest as not written.` : "");
+  $(".warn", out).textContent = flaggedNote(r);
+  $(".delete", out).addEventListener("click", async () => {
+    try { await api(`/api/jobs/${id}`, { method: "DELETE" }); } catch {}
+    store.drop("mergeJob");
+    out.innerHTML = `<p class="empty">Deleted the mailing files from this computer.</p>`;
+  });
+}
+
+// Pick up a mailing that was running (or finished) when the page was last open.
+async function resumeMerge() {
+  const id = store.get("mergeJob", null);
+  if (!id) return;
+  try {
+    const j = await (await api(`/api/jobs/${id}`)).json();
+    if (j.status === "running" || j.status === "queued") watchMerge(id, 0);
+    else if (j.status === "done") showMailing(id, j.result);
+    else store.drop("mergeJob");
+  } catch { store.drop("mergeJob"); }
+}
+
+// ---------- start ----------
+syncSource();
+(async () => {
+  try {
+    state.envelopes = await (await api("/api/envelopes")).json();
+    drawGuide();
+    await loadProfiles();
+  } catch (e) { $("#font-list").textContent = e.message; }
+  const asked = location.hash.slice(1);
+  showTab($(`.tab[data-tab="${asked}"]`) ? asked : ready().length ? "write" : "fonts");
+  resumeMerge();
+})();

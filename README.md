@@ -1,6 +1,6 @@
 # hwmimic — handwriting mimicker
 
-Generates text in a consenting candidate's handwriting (local GPU), for campaign mail.
+Generates text in a chosen handwriting "font" (learned from a sample of someone's handwriting, on the local GPU), for campaign mail.
 
 **Status:** the Phase-0 GPU gate currently FAILS (about 0.7 lines/s against a 2 lines/s target, with residual read-back errors above the 5 % target). Production mail-merge volume is therefore not yet validated. See [docs/gate/README.md](docs/gate/README.md).
 
@@ -10,20 +10,28 @@ Generates text in a consenting candidate's handwriting (local GPU), for campaign
 
 In the commands below, `uv run hwmimic` can be replaced with `./.tools/uv.exe run hwmimic`.
 
-## Typical use
+## Handwriting Studio (web app)
+    uv run hwmimic studio
+
+This opens http://127.0.0.1:8770 in the browser. Everything runs on this computer.
+- **Fonts**: make a handwriting font from a printed sample sheet, or from a scanned letter (each line is read automatically for you to correct), and check which sample lines copy best.
+- **Write** and **Envelope**: write a note or a Royal Mail–formatted address in the chosen font. Drag the text box to size against millimetre rulers, adjust the look live, rewrite only the lines that fail the spelling check, and download PDF, SVG or PNG.
+- **Mail merge**: choose a recipients CSV and check the column matches, the first pieces and any problems. Try the first 3, then produce them all. **Stop** keeps the pieces already written.
+
+## Typical use (command line)
     uv run hwmimic form --name "Jane Doe" --out jane_form.pdf --local-words "Leigh-on-Sea, Chalkwell"
-    uv run hwmimic profile-from-form jane --image jane_photo.jpg --name "Jane Doe" --consent-by "Jane Doe" --consent-date 2026-10-09 --consent-evidence jane_signed_form.pdf
+    uv run hwmimic profile-from-form jane --image jane_photo.jpg --name "Jane Doe"
     uv run hwmimic score jane
     uv run hwmimic write --profile jane --text "Dear Helen," --box 100x20 --size 16 --out dear_helen.svg
 
-`--consent-evidence` is required: the file (e.g. the signed form scan) is copied into `<profile>/consent/`. Profile commands refuse to overwrite an existing profile unless `--force` is given.
+Profile commands can optionally record consent with `--consent-by`, `--consent-date` and `--consent-evidence` (the evidence file is copied into `<profile>/consent/`); nothing requires it. Profile commands refuse to overwrite an existing profile unless `--force` is given.
 
 `write` accepts `--out` ending in `.svg`, `.png` or `.pdf`.
 
 ### Building a profile from an existing letter
-If you already have a scanned letter in the candidate's hand, build the profile from it with `profile-from-pdf`. Supply a JSON file holding a list of the line texts, in reading order:
+If you already have a scanned letter in the writer's hand, build the profile from it with `profile-from-pdf`. Supply a JSON file holding a list of the line texts, in reading order:
 
-    uv run hwmimic profile-from-pdf jane --pdf jane_letter.pdf --transcripts jane_lines.json --name "Jane Doe" --consent-by "Jane Doe" --consent-date 2026-10-09 --consent-evidence jane_signed_form.pdf
+    uv run hwmimic profile-from-pdf jane --pdf jane_letter.pdf --transcripts jane_lines.json --name "Jane Doe"
 
 Use `--exclude 31,32` to skip segmented line numbers that are not handwriting (for example, a printed header).
 
@@ -31,7 +39,6 @@ Use `--exclude 31,32` to skip segmented line numbers that are not handwriting (f
 - `0`: success.
 - `1`: profile not found, or the profile could not be built from the input.
 - `2`: one or more lines failed the read-back check and were refused (rerun with `--allow-flagged` only after reviewing them), or a bad parameter was given.
-- `3`: no consent recorded for the profile.
 
 ## Tests
     uv run pytest            # fast suite

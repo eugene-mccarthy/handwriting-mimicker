@@ -1,11 +1,16 @@
 """hwmimic Studio: a local web app over the engine, layout and export modules."""
+import base64
 import csv
 import io
 import json
+import os
+import random
 import re
 import shutil
 import tempfile
 import threading
+import time
+import unicodedata
 from pathlib import Path
 
 import numpy as np
@@ -23,10 +28,14 @@ from hwmimic.engine.generator import Generator, LineRequest, score_references
 from hwmimic.export import to_pdf, to_png, to_svg
 from hwmimic.form.layout import default_prompts
 from hwmimic.form.pdf import make_form_pdf
+from hwmimic.imaging import resize_to_height, trim
 from hwmimic.intake.form_photo import FormNotFound
-from hwmimic.layout import (Style, TextBox, chars_per_line, format_address, layout_block, line_width_mm,
-                            wrap_text)
-from hwmimic.profile import Consent, ConsentMissing, StyleProfile
+from hwmimic.intake.pdf import pdf_page_images
+from hwmimic.intake.segment import segment_lines
+from hwmimic.layout import (FIT_SQUEEZE, Block, Style, TextBox, chars_per_line, format_address, layout_block,
+                            line_width_mm, measured_ratio, wrap_text)
+from hwmimic.profile import StyleProfile
+from hwmimic.web import recipients as rcp
 from hwmimic.web.jobs import Job, JobRunner
 
 STATIC = Path(__file__).parent / "static"
@@ -44,6 +53,12 @@ class Settings(BaseModel):
     align: str = Field("left", pattern=r"^(left|centre|right)$")
     natural: bool = True
     seed: int = 0
+    # The paper the box sits on, and where (mm from its left and top edges). Without a
+    # paper the page is just the box.
+    page_w: float | None = Field(None, gt=0, le=1000)
+    page_h: float | None = Field(None, gt=0, le=1000)
+    margin_l: float = Field(0, ge=0, le=500)
+    margin_t: float = Field(0, ge=0, le=500)
 
     def box(self) -> TextBox:
         return TextBox(self.box_w, self.box_h, align=self.align)
@@ -68,6 +83,11 @@ class EnvelopeRequest(BaseModel):
     settings: Settings = Settings(size_pt=16, spacing=1.5)
 
 
+class PickRequest(BaseModel):
+    take: int = Field(ge=0)
+    settings: Settings = Settings()
+
+
 class ExportRequest(BaseModel):
     fmt: str = Field(pattern=r"^(svg|pdf|png)$")
     settings: Settings
@@ -88,11 +108,17 @@ def _profiles_root() -> Path:
 
 def _load(slug: str) -> StyleProfile:
     if not SLUG.match(slug):
-        raise HTTPException(400, "Candidate ids use lowercase letters, digits and hyphens.")
+        raise HTTPException(400, "Font ids use lowercase letters, digits and hyphens.")
     try:
         return StyleProfile.load(_profiles_root() / slug)
     except FileNotFoundError:
-        raise HTTPException(404, f"No candidate called '{slug}'.")
+        raise HTTPException(404, f"There's no font called '{slug}'.")
+
+
+def font_id(name: str) -> str:
+    """A file-safe id for a font name: "Lauren's hand" -> "lauren-s-hand"."""
+    plain = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]+", "-", plain).strip("-")[:40].strip("-") or "font"
 
 
 MERGE_CHUNK = 8  # pieces written together; ~4 address lines each fills a 32-line batch
@@ -105,8 +131,9 @@ def write_fitted(gen: Generator, profile: StyleProfile, text: str, box_w: float,
 def write_fitted_many(gen: Generator, profile: StyleProfile, texts: list[str], box_w: float, style: Style,
                       seed: int):
     """Wrap, write and check several texts in shared GPU batches. Any text whose hand comes
-    out wider than estimated is re-wrapped to the measured width and written again (at most
-    twice more); texts that fitted are kept."""
+    out more than a touch wider than estimated (layout narrows a line by up to FIT_SQUEEZE)
+    is re-wrapped to the measured width and written again (at most twice more); texts that
+    fitted are kept."""
     max_chars = [chars_per_line(box_w, style.size_pt, profile.metrics)] * len(texts)
     out: list = [None] * len(texts)
     todo = list(range(len(texts)))
@@ -123,40 +150,90 @@ def write_fitted_many(gen: Generator, profile: StyleProfile, texts: list[str], b
             mine = [r for r, o in zip(results, owner) if o == i]
             widest = max((line_width_mm(r.image, style) for r in mine), default=0.0)
             out[i] = mine
-            if widest > box_w and max_chars[i] > 8 and attempt < 2:
-                max_chars[i] = max(8, int(max_chars[i] * box_w / widest * 0.95))
+            if widest > box_w * FIT_SQUEEZE and max_chars[i] > 8 and attempt < 2:  # a little over is narrowed
+                max_chars[i] = max(8, int(max_chars[i] * box_w * FIT_SQUEEZE / widest))
                 still.append(i)
         todo = still
         if not todo:
             break
+    learn_width(profile, [(r.image, r.text) for rs in out if rs for r in rs])
     return out
+
+
+def learn_width(profile: StyleProfile, written: list) -> None:
+    """Fold what this hand just wrote into its width ratio, so the next wrap fits first time."""
+    seen = measured_ratio(written)
+    if seen and profile.metrics.get("wpc64"):
+        old = profile.metrics.get("gen_ratio")
+        profile.metrics["gen_ratio"] = round(seen if old is None else 0.7 * old + 0.3 * seen, 4)
+        profile.save()
 
 
 def create_app(inline_jobs: bool = False) -> FastAPI:
     app = FastAPI(title="hwmimic Studio")
-    jobs = JobRunner(data_dir() / "jobs", inline=inline_jobs)
+    jobs = app.state.jobs = JobRunner(data_dir() / "jobs", inline=inline_jobs)
     models: dict = {}
     model_lock = threading.Lock()
+    # Renders and picks (request threads) and new takes (GPU thread) share a piece's files;
+    # on Windows a file can't be replaced while another thread has it open.
+    takes_lock = threading.RLock()
+
+    def reader_only():
+        with model_lock:
+            if "reader" not in models:
+                models["reader"] = cli.make_reader()
+        return models["reader"]
 
     def engine_reader():
+        reader = reader_only()
         with model_lock:
             if "engine" not in models:
                 models["engine"] = cli.make_engine()
-                models["reader"] = cli.make_reader()
-        return models["engine"], models["reader"]
+        return models["engine"], reader
 
     # ---------- generation ----------
 
-    def _save_lines(job: Job, results, page: dict) -> None:
-        np.savez_compressed(job.dir / "lines.npz", *[r.image for r in results])
-        meta = {"lines": [{"text": r.text, "recognized": r.recognized, "flagged": r.flagged} for r in results],
-                "page": page}
-        (job.dir / "meta.json").write_text(json.dumps(meta))
+    # Each written line keeps every take (version) of itself. meta["lines"][i] holds the
+    # line's text, its takes' read-back results and which take is picked; its own
+    # "recognized"/"flagged" always mirror the picked take, so export and checks just use them.
+
+    def _take(r) -> dict:
+        return {"recognized": r.recognized, "flagged": r.flagged}
+
+    def _pick(line: dict, take: int) -> None:
+        line.update(take=take, **line["takes"][take])
+
+    def _replace(path: Path, write) -> None:
+        """Write to a temporary name, then swap it in, so a crash never leaves half a file."""
+        tmp = path.with_name(f"tmp-{path.name}")
+        write(tmp)
+        os.replace(tmp, path)
+
+    def _save_meta(job: Job, meta: dict) -> None:
+        with takes_lock:
+            _replace(job.dir / "meta.json", lambda p: p.write_text(json.dumps(meta)))
+
+    def _save_takes(job: Job, takes: list[list[np.ndarray]], meta: dict) -> None:
+        arrays = {f"l{i}t{j}": img for i, line in enumerate(takes) for j, img in enumerate(line)}
+        with takes_lock:
+            _replace(job.dir / "takes.npz", lambda p: np.savez_compressed(p, **arrays))
+            _save_meta(job, meta)
+
+    def _load_meta(job: Job) -> dict:
+        with takes_lock:
+            return json.loads((job.dir / "meta.json").read_text())
+
+    def _load_takes(job: Job) -> tuple[list[list[np.ndarray]], dict]:
+        with takes_lock:
+            meta = _load_meta(job)
+            with np.load(job.dir / "takes.npz") as z:
+                takes = [[z[f"l{i}t{j}"] for j in range(len(line["takes"]))] for i, line in enumerate(meta["lines"])]
+        return takes, meta
 
     def _load_lines(job: Job) -> tuple[list[np.ndarray], dict]:
-        z = np.load(job.dir / "lines.npz")
-        imgs = [z[f"arr_{i}"] for i in range(len(z.files))]
-        return imgs, json.loads((job.dir / "meta.json").read_text())
+        """The picked take of each line."""
+        takes, meta = _load_takes(job)
+        return [t[line["take"]] for t, line in zip(takes, meta["lines"])], meta
 
     def _fit_page(s: Settings, page: dict) -> Settings:
         """Envelope jobs always lay out in the envelope's address area, left-aligned."""
@@ -165,40 +242,46 @@ def create_app(inline_jobs: bool = False) -> FastAPI:
             return s.model_copy(update={"box_w": bw, "box_h": bh, "align": "left"})
         return s
 
+    def _page(s: Settings, page: dict) -> dict:
+        """Where the writing goes: an envelope's own geometry, else the chosen paper and margins."""
+        if "envelope" in page:
+            return page
+        return {"w": s.page_w or s.box_w, "h": s.page_h or s.box_h, "x": s.margin_l, "y": s.margin_t}
+
     def _preview(job: Job, s: Settings) -> dict:
         imgs, meta = _load_lines(job)
+        page = _page(s, meta["page"])
         s = _fit_page(s, meta["page"])
         block = layout_block(imgs, s.box(), s.style(), s.seed)
         return {"svg": to_svg(block, s.colour), "overflow": block.overflow, "lines": meta["lines"],
-                "flagged": sum(l["flagged"] for l in meta["lines"]), "page": meta["page"],
-                "box": {"w": s.box_w, "h": s.box_h}}
+                "flagged": sum(l["flagged"] for l in meta["lines"]), "page": page,
+                "box": {"w": s.box_w, "h": s.box_h}, "line_boxes": block.line_boxes,
+                "content": {"w": round(block.content_width(), 1), "h": round(block.content_height(), 1)}}
 
     def _generate(job: Job, profile: StyleProfile, text: str, s: Settings, page: dict) -> dict:
         job.message = "Loading the handwriting model (first run takes a minute)"
         engine, reader = engine_reader()
         job.message = "Writing and checking each line"
         results = write_fitted(Generator(engine, reader), profile, text, s.box_w, s.style(), s.seed)
-        _save_lines(job, results, page)
+        lines = [{"text": r.text, "take": 0, "takes": [_take(r)], **_take(r)} for r in results]
+        meta = {"profile": profile.slug, "lines": lines, "page": page}
+        _save_takes(job, [[r.image] for r in results], meta)
         return _preview(job, s)
 
     @app.post("/api/write")
     def write(req: WriteRequest):
         p = _load(req.profile)
-        try:
-            p.require_consent()
-        except ConsentMissing:
-            raise HTTPException(403, f"No consent is recorded for {p.name}. Add it on the Candidates tab.")
         s = req.settings
         page = {"w": s.box_w, "h": s.box_h, "x": 0, "y": 0}
         return jobs.submit("write", lambda job: _generate(job, p, req.text, s, page)).public()
 
+    @app.get("/api/envelopes")
+    def envelopes():
+        return {env: dict(zip(["w", "h", "x", "y", "bw", "bh"], envelope_box(env))) for env in ENVELOPES}
+
     @app.post("/api/envelope")
     def envelope(req: EnvelopeRequest):
         p = _load(req.profile)
-        try:
-            p.require_consent()
-        except ConsentMissing:
-            raise HTTPException(403, f"No consent is recorded for {p.name}. Add it on the Candidates tab.")
         lines = format_address(req.name_lines, req.street_lines, req.town, req.postcode)
         w, h, x, y, bw, bh = envelope_box(req.envelope)
         s = req.settings.model_copy(update={"box_w": bw, "box_h": bh, "align": "left"})
@@ -219,9 +302,73 @@ def create_app(inline_jobs: bool = False) -> FastAPI:
 
     def _done(job_id: str) -> Job:
         job = jobs.get(job_id)
-        if not job or job.status != "done" or not (job.dir / "lines.npz").exists():
+        if not job or job.status != "done" or not (job.dir / "takes.npz").exists():
             raise HTTPException(409, "Nothing to show yet: the writing job hasn't finished.")
         return job
+
+    def _line_index(meta: dict, line: int) -> int:
+        if not 0 <= line < len(meta["lines"]):
+            raise HTTPException(404, "That line isn't in this piece.")
+        return line
+
+    def _new_takes(piece: Job, which: list[int]) -> Job:
+        """Write another take of each chosen line, in the background, and pick it. The piece keeps its id."""
+        p = _load(_load_meta(piece)["profile"])
+
+        def run(job: Job) -> dict:
+            job.message = f"Writing a new take of {len(which)} line{'s' if len(which) > 1 else ''}"
+            engine, reader = engine_reader()
+            texts = [_load_meta(piece)["lines"][i]["text"] for i in which]
+            results = Generator(engine, reader).generate_lines(p, [LineRequest(t) for t in texts],
+                                                               random.randrange(2**31))
+            with takes_lock:  # re-read: another take may have been picked while this one was written
+                takes, meta = _load_takes(piece)
+                for i, r in zip(which, results):
+                    takes[i].append(r.image)
+                    meta["lines"][i]["takes"].append(_take(r))
+                    _pick(meta["lines"][i], len(takes[i]) - 1)
+                _save_takes(piece, takes, meta)
+            return {"piece": piece.id, "rewritten": len(which), "still_flagged": sum(r.flagged for r in results)}
+
+        return jobs.submit("take", run)
+
+    @app.post("/api/jobs/{job_id}/retry")
+    def retry(job_id: str):
+        """A new take of every line that didn't read back; the good lines are kept."""
+        piece = _done(job_id)
+        meta = _load_meta(piece)
+        bad = [i for i, line in enumerate(meta["lines"]) if line["flagged"]]
+        if not bad:
+            raise HTTPException(409, "Every line already reads back correctly.")
+        return _new_takes(piece, bad).public()
+
+    @app.post("/api/jobs/{job_id}/lines/{line}/new-take")
+    def new_take(job_id: str, line: int):
+        piece = _done(job_id)
+        return _new_takes(piece, [_line_index(_load_meta(piece), line)]).public()
+
+    @app.post("/api/jobs/{job_id}/lines/{line}/pick")
+    def pick_take(job_id: str, line: int, req: PickRequest):
+        """Switch a line to one of its takes. Instant: nothing is written again."""
+        piece = _done(job_id)
+        with takes_lock:
+            meta = _load_meta(piece)
+            entry = meta["lines"][_line_index(meta, line)]
+            if req.take >= len(entry["takes"]):
+                raise HTTPException(404, "That take doesn't exist.")
+            _pick(entry, req.take)
+            _save_meta(piece, meta)
+        return _preview(piece, req.settings)
+
+    @app.post("/api/jobs/{job_id}/cancel")
+    def cancel(job_id: str):
+        job = jobs.get(job_id)
+        if not job:
+            raise HTTPException(404, "That job no longer exists.")
+        if job.status not in ("queued", "running"):
+            raise HTTPException(409, "That job has already finished.")
+        job.cancelled, job.message = True, "Stopping after the piece being written now"
+        return job.public()
 
     @app.post("/api/jobs/{job_id}/export")
     def export(job_id: str, req: ExportRequest):
@@ -231,16 +378,20 @@ def create_app(inline_jobs: bool = False) -> FastAPI:
         if flagged and not req.allow_flagged:
             raise HTTPException(409, f"{len(flagged)} line(s) didn't read back correctly. "
                                      "Regenerate, or tick 'Export anyway'.")
-        page = meta["page"]
-        s = _fit_page(req.settings, page)
+        page = _page(req.settings, meta["page"])
+        s = _fit_page(req.settings, meta["page"])
         block = layout_block(imgs, s.box(), s.style(), s.seed)
         name = f"handwriting-{job_id}.{req.fmt}"
+        if "envelope" not in page:  # SVG and PNG of a note are the whole paper too, margins kept
+            flat = Block([p + [page["x"], page["y"]] for p in block.polygons], page["w"], page["h"], block.overflow)
+        else:
+            flat = block  # an envelope's SVG/PNG is just the address, to place on a design
         if req.fmt == "svg":
-            return Response(to_svg(block, s.colour), media_type="image/svg+xml",
+            return Response(to_svg(flat, s.colour), media_type="image/svg+xml",
                             headers={"Content-Disposition": f'attachment; filename="{name}"'})
         out = job.dir / name
         if req.fmt == "png":
-            to_png(block, s.colour).save(out, dpi=(300, 300))
+            to_png(flat, s.colour).save(out, dpi=(300, 300))
             return FileResponse(out, media_type="image/png", filename=name)
         to_pdf([(block, page.get("x", 0), page.get("y", 0))], out, page["w"], page["h"], s.colour)
         return FileResponse(out, media_type="application/pdf", filename=name)
@@ -255,37 +406,59 @@ def create_app(inline_jobs: bool = False) -> FastAPI:
 
     # ---------- mail merge ----------
 
-    @app.post("/api/merge")
-    async def merge(profile: str = Form(...), mode: str = Form("letter"), template: str = Form(""),
-                    settings: str = Form("{}"), allow_flagged: bool = Form(False), recipients: UploadFile = File(...)):
-        p = _load(profile)
-        try:
-            p.require_consent()
-        except ConsentMissing:
-            raise HTTPException(403, f"No consent is recorded for {p.name}.")
+    def _merge_plan(mode: str, template: str, columns: str, headers: list[str], rows: list[dict]):
         if mode not in ("letter", "DL", "C5", "C6"):
             raise HTTPException(400, "Choose letter, DL, C5 or C6.")
-        rows = list(csv.DictReader(io.StringIO((await recipients.read()).decode("utf-8-sig"))))
-        if not rows:
-            raise HTTPException(400, "The CSV has no recipient rows.")
-        s = Settings(**json.loads(settings or "{}"))
-        if mode == "letter":
-            missing = sorted({f for f in re.findall(r"{{\s*(\w+)\s*}}", template)} - set(rows[0]))
-            if not template.strip():
-                raise HTTPException(400, "Write the letter text, using {{column}} for each recipient's details.")
-            if missing:
-                raise HTTPException(400, f"The CSV has no column(s): {', '.join(missing)}.")
-        return jobs.submit("merge", lambda job: _merge(job, p, mode, template, s, allow_flagged, rows)).public()
+        try:
+            mapping = rcp.parse_mapping(columns, headers)
+        except ValueError:
+            raise HTTPException(400, "The column choices couldn't be read.")
+        return (mapping, *rcp.check(mode, template, mapping, rows, headers))
 
-    def _row_text(mode: str, template: str, row: dict) -> str:
-        if mode == "letter":
-            return re.sub(r"{{\s*(\w+)\s*}}", lambda m: row.get(m.group(1), "").strip(), template)
-        get = lambda *ks: next((row[k] for k in ks if row.get(k, "").strip()), "")  # noqa: E731
-        names = [get("name", "Name", "full_name")]
-        streets = [row[k] for k in ("address1", "address2", "address3", "Address1", "Address2", "Address3") if row.get(k, "").strip()]
-        return "\n".join(format_address(names, streets, get("town", "Town", "post_town"), get("postcode", "Postcode")))
+    def _settings(raw: str) -> Settings:
+        try:
+            return Settings(**json.loads(raw or "{}"))
+        except ValueError:
+            raise HTTPException(400, "The look settings couldn't be read.")
 
-    def _merge(job: Job, p: StyleProfile, mode: str, template: str, s: Settings, allow_flagged: bool, rows: list[dict]) -> dict:
+    @app.post("/api/merge/preview")
+    async def merge_preview(mode: str = Form("DL"), template: str = Form(""), columns: str = Form(""),
+                            profile: str = Form(""), settings: str = Form("{}"), recipients: UploadFile = File(...)):
+        """Check a recipient spreadsheet before any handwriting is generated."""
+        headers, rows = rcp.read_csv(await recipients.read())
+        mapping, errors, warnings = _merge_plan(mode, template, columns, headers, rows)
+        texts = [] if errors else [rcp.piece_text(mode, template, mapping, r, headers) for r in rows]
+        max_chars = None
+        if profile and texts:
+            s = _settings(settings)
+            box_w = s.box_w if mode == "letter" else envelope_box(mode)[4]
+            try:
+                max_chars = chars_per_line(box_w, s.size_pt, _load(profile).metrics)
+            except (HTTPException, ValueError):
+                pass  # unknown hand: count the template's own lines
+        per_piece = rcp.lines_per_piece(texts, max_chars)
+        return {"rows": len(rows), "columns": headers, "mapping": mapping, "errors": errors, "warnings": warnings,
+                "samples": [{"row": i + 1, "text": t} for i, t in enumerate(texts[:5])],
+                "lines_per_piece": per_piece,
+                "estimate_s": [round(len(rows) * per_piece * k) for k in rcp.SECONDS_PER_LINE]}
+
+    @app.post("/api/merge")
+    async def merge(profile: str = Form(...), mode: str = Form("letter"), template: str = Form(""), columns: str = Form(""),
+                    settings: str = Form("{}"), allow_flagged: bool = Form(False), limit: int = Form(0, ge=0),
+                    recipients: UploadFile = File(...)):
+        p = _load(profile)
+        headers, rows = rcp.read_csv(await recipients.read())
+        mapping, errors, _ = _merge_plan(mode, template, columns, headers, rows)
+        if errors:
+            raise HTTPException(400, " ".join(errors))
+        s = _settings(settings)
+        rows = rows[:limit] if limit else rows
+        trial = bool(limit)
+        return jobs.submit("merge", lambda job: _merge(job, p, mode, template, mapping, headers, s, allow_flagged, rows, trial)).public()
+
+    def _merge(job: Job, p: StyleProfile, mode: str, template: str, mapping: dict, headers: list[str], s: Settings,
+               allow_flagged: bool, rows: list[dict], trial: bool = False) -> dict:
+        """Write every row into one PDF in input order. A trial also returns its pieces for showing on screen."""
         job.message = "Loading the handwriting model"
         engine, reader = engine_reader()
         gen = Generator(engine, reader)
@@ -294,13 +467,24 @@ def create_app(inline_jobs: bool = False) -> FastAPI:
         else:
             page_w, page_h, bx, by, bw, bh = envelope_box(mode)
             box = TextBox(bw, bh)
-        writer, manifest, done_pages, flagged_rows = PdfWriter(), [], 0, []
+        page = {"w": page_w, "h": page_h, "x": bx, "y": by, **({} if mode == "letter" else {"envelope": mode})}
+        writer, manifest, done_pages, flagged_rows, previews = PdfWriter(), [], 0, [], []
+        started, stopped = time.time(), False
         written: dict[int, list] = {}
         for i, row in enumerate(rows):
+            if job.cancelled and i not in written:  # pieces already written in this chunk are kept
+                stopped = True
+                manifest += [{"row": k + 1, "status": "not-written", "page": ""} for k in range(i, len(rows))]
+                break
+            job.progress = i / len(rows)
+            text = rcp.piece_text(mode, template, mapping, row, headers)
+            if not text.strip():
+                manifest.append({"row": i + 1, "status": "empty", "page": ""})
+                continue
             if i not in written:  # write the next chunk of pieces together so the GPU batches stay full
                 chunk = list(range(i, min(i + MERGE_CHUNK, len(rows))))
                 job.message = f"Writing pieces {chunk[0] + 1}-{chunk[-1] + 1} of {len(rows)}"
-                texts = [_row_text(mode, template, rows[k]) for k in chunk]
+                texts = [rcp.piece_text(mode, template, mapping, rows[k], headers) for k in chunk]
                 written = dict(zip(chunk, write_fitted_many(gen, p, texts, box.width_mm, s.style(),
                                                              s.seed * 100003 + i)))
             results = written[i]
@@ -314,10 +498,12 @@ def create_app(inline_jobs: bool = False) -> FastAPI:
                     one = Path(td) / "p.pdf"
                     to_pdf([(block, bx, by)], one, page_w, page_h, s.colour)
                     writer.add_page(PdfReader(str(one)).pages[0])
+                if trial:
+                    previews.append({"row": i + 1, "svg": to_svg(block, s.colour), "page": page,
+                                     "box": {"w": box.width_mm, "h": box.height_mm}})
                 done_pages += 1
                 status += "-printed"
             manifest.append({"row": i + 1, "status": status, "page": done_pages if status.endswith("printed") else ""})
-            job.progress = (i + 1) / len(rows)
         pdf = job.dir / "mailing.pdf"
         with open(pdf, "wb") as f:
             writer.write(f)
@@ -325,14 +511,18 @@ def create_app(inline_jobs: bool = False) -> FastAPI:
             w = csv.DictWriter(f, ["row", "status", "page"])
             w.writeheader()
             w.writerows(manifest)
-        return {"pages": done_pages, "rows": len(rows), "flagged_rows": flagged_rows}
+        written = sum(m["status"] not in ("not-written", "empty") for m in manifest)
+        out = {"pages": done_pages, "rows": len(rows), "flagged_rows": flagged_rows, "stopped": stopped,
+               "written": written, "seconds_per_piece": round((time.time() - started) / max(1, written), 1)}
+        return {**out, "previews": previews} if trial else out
 
     @app.get("/api/jobs/{job_id}/mailing.pdf")
-    def mailing_pdf(job_id: str):
+    def mailing_pdf(job_id: str, inline: bool = False):
         job = jobs.get(job_id)
         if not job or not (job.dir / "mailing.pdf").exists():
             raise HTTPException(404, "No mailing file for that job.")
-        return FileResponse(job.dir / "mailing.pdf", media_type="application/pdf", filename=f"mailing-{job_id}.pdf")
+        return FileResponse(job.dir / "mailing.pdf", media_type="application/pdf", filename=f"mailing-{job_id}.pdf",
+                            content_disposition_type="inline" if inline else "attachment")
 
     @app.get("/api/jobs/{job_id}/manifest.csv")
     def manifest_csv(job_id: str):
@@ -341,7 +531,7 @@ def create_app(inline_jobs: bool = False) -> FastAPI:
             raise HTTPException(404, "No manifest for that job.")
         return FileResponse(job.dir / "manifest.csv", media_type="text/csv", filename=f"manifest-{job_id}.csv")
 
-    # ---------- candidates ----------
+    # ---------- fonts (a style profile, named by the user) ----------
 
     @app.get("/api/profiles")
     def profiles():
@@ -349,9 +539,11 @@ def create_app(inline_jobs: bool = False) -> FastAPI:
         out = []
         for d in sorted(root.glob("*/profile.json")) if root.exists() else []:
             p = StyleProfile.load(d.parent)
-            out.append({"slug": p.slug, "name": p.name, "lines": len(p.lines), "consent": p.consent is not None,
-                        "usable": len(p.usable_references()), "scored": any(s.score is not None for s in p.lines),
-                        "sample_line": p.usable_references()[0].id if p.usable_references() else None})
+            refs = p.usable_references()
+            out.append({"slug": p.slug, "name": p.name, "lines": len(p.lines), "usable": len(refs),
+                        "scored": any(s.score is not None for s in p.lines),
+                        "ready": bool(refs) and bool(p.metrics.get("wpc64")),
+                        "sample_line": refs[0].id if refs else None})
         return out
 
     @app.get("/api/profiles/{slug}/lines/{line_id}.png")
@@ -368,7 +560,7 @@ def create_app(inline_jobs: bool = False) -> FastAPI:
     def form_pdf(name: str = Form(...), local_words: str = Form("")):
         out = data_dir() / "forms"
         out.mkdir(parents=True, exist_ok=True)
-        path = out / f"sample-form-{re.sub(r'[^a-z0-9]+', '-', name.lower()).strip('-') or 'candidate'}.pdf"
+        path = out / f"sample-sheet-{font_id(name)}.pdf"
         make_form_pdf(path, name, default_prompts(local_words or None))
         return FileResponse(path, media_type="application/pdf", filename=path.name)
 
@@ -377,66 +569,104 @@ def create_app(inline_jobs: bool = False) -> FastAPI:
         path.write_bytes(await upload.read())
         return path
 
-    def _check_new(slug: str):
+    def _new_id(slug: str, name: str) -> str:
+        slug = slug or font_id(name)
         if not SLUG.match(slug):
-            raise HTTPException(400, "Candidate ids use lowercase letters, digits and hyphens (e.g. jane-smith).")
+            raise HTTPException(400, "Font ids use lowercase letters, digits and hyphens (e.g. janes-hand).")
+        return slug
+
+    def _taken(name: str) -> HTTPException:
+        return HTTPException(409, f"There's already a font called {name}. Tick 'Replace it' or choose another name.")
 
     @app.post("/api/profiles/from-form")
-    async def from_form(slug: str = Form(...), name: str = Form(...), consent_by: str = Form(...),
-                        consent_date: str = Form(...), local_words: str = Form(""), force: bool = Form(False),
-                        image: UploadFile = File(...), evidence: UploadFile = File(...)):
-        _check_new(slug)
+    async def from_form(name: str = Form(...), slug: str = Form(""), local_words: str = Form(""),
+                        force: bool = Form(False), image: UploadFile = File(...)):
+        slug = _new_id(slug, name)
         with tempfile.TemporaryDirectory() as td:
-            img, ev = await _tmp(image, Path(td)), await _tmp(evidence, Path(td))
+            img = await _tmp(image, Path(td))
             try:
-                p = profile_from_form(slug, name, img, default_prompts(local_words or None),
-                                      Consent(consent_by, consent_date, ""), _profiles_root(), force, ev)
+                p = profile_from_form(slug, name, img, default_prompts(local_words or None), None, _profiles_root(), force)
             except FormNotFound:
-                raise HTTPException(422, "Couldn't find the form's four corner markers. Photograph the whole page, flat and well lit.")
+                raise HTTPException(422, "Couldn't find the sheet's four corner squares. Photograph the whole page, flat and well lit.")
             except FileExistsError:
-                raise HTTPException(409, f"'{slug}' already exists. Tick 'Replace existing' to rebuild it.")
+                raise _taken(name)
             except (ValueError, OSError) as e:
                 raise HTTPException(422, str(e))
         return {"slug": p.slug, "lines": len(p.lines)}
 
     @app.post("/api/profiles/from-letter")
-    async def from_letter(slug: str = Form(...), name: str = Form(...), consent_by: str = Form(...),
-                          consent_date: str = Form(...), transcript: str = Form(...), exclude: str = Form(""),
-                          force: bool = Form(False), pdf: UploadFile = File(...), evidence: UploadFile = File(...)):
-        _check_new(slug)
+    async def from_letter(name: str = Form(...), transcript: str = Form(...), slug: str = Form(""),
+                          exclude: str = Form(""), force: bool = Form(False), pdf: UploadFile = File(...)):
+        slug = _new_id(slug, name)
         texts = [t.strip() for t in transcript.splitlines() if t.strip()]
         try:
             skip = [int(v) for v in exclude.replace(",", " ").split()]
         except ValueError:
             raise HTTPException(400, "Lines to skip must be numbers, e.g. 31 32 33.")
         with tempfile.TemporaryDirectory() as td:
-            src, ev = await _tmp(pdf, Path(td)), await _tmp(evidence, Path(td))
+            src = await _tmp(pdf, Path(td))
             try:
-                p = profile_from_pdf(slug, name, src, texts, skip, Consent(consent_by, consent_date, ""),
-                                     _profiles_root(), force, ev)
+                p = profile_from_pdf(slug, name, src, texts, skip, None, _profiles_root(), force)
             except FileExistsError:
-                raise HTTPException(409, f"'{slug}' already exists. Tick 'Replace existing' to rebuild it.")
+                raise _taken(name)
             except (ValueError, OSError) as e:
                 raise HTTPException(422, str(e))
         return {"slug": p.slug, "lines": len(p.lines)}
 
+    @app.post("/api/letter/lines")
+    async def letter_lines(pdf: UploadFile = File(...)):
+        """Find the handwritten lines in a scanned letter (numbered as the font builder numbers them),
+        then read each one so the user only has to correct the reading."""
+        with tempfile.TemporaryDirectory() as td:
+            src = await _tmp(pdf, Path(td))
+            try:
+                pages = pdf_page_images(src)
+            except Exception as e:  # pypdfium2 raises its own error types for damaged or non-PDF files
+                raise HTTPException(422, f"Couldn't read that PDF ({e}).")
+        crops = [trim(c.image) for page in pages for c in segment_lines(page)]
+        if not crops:
+            raise HTTPException(422, "No lines of handwriting were found in that PDF.")
+
+        def run(job: Job) -> dict:
+            job.message = "Loading the handwriting reader"
+            read = reader_only()
+            guesses: list[str] = []
+            for k in range(0, len(crops), 8):
+                job.message = f"Reading line {k + 1} of {len(crops)}"
+                guesses += read.read(crops[k:k + 8])
+                job.progress = len(guesses) / len(crops)
+            lines = []
+            for i, (crop, guess) in enumerate(zip(crops, guesses)):
+                buf = io.BytesIO()
+                Image.fromarray(resize_to_height(crop, 40)).save(buf, format="PNG")
+                lines.append({"index": i, "guess": " ".join(guess.split()),
+                              "image": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()})
+            return {"lines": lines}
+
+        return jobs.submit("transcribe", run).public()
+
     @app.post("/api/profiles/{slug}/score")
     def score(slug: str):
         p = _load(slug)
-        try:
-            p.require_consent()
-        except ConsentMissing:
-            raise HTTPException(403, f"No consent is recorded for {p.name}.")
 
         def run(job: Job) -> dict:
-            job.message = "Testing each sample line as a style reference"
+            job.message = "Trying each sample line as a style reference"
             engine, reader = engine_reader()
-            score_references(p, engine, reader)
+            score_references(p, engine, reader, progress=lambda f: setattr(job, "progress", f))
             return {"usable": len(p.usable_references()), "lines": len(p.lines)}
 
         return jobs.submit("score", run).public()
 
     # ---------- page ----------
+
+    @app.middleware("http")
+    async def always_fresh(request, call_next):
+        """The page and its scripts are checked on every load, so an updated Studio never runs
+        an old app.js against a new page (a local server answers "not modified" instantly)."""
+        response = await call_next(request)
+        if request.url.path == "/" or request.url.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-cache"
+        return response
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 

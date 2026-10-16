@@ -1,4 +1,4 @@
-"""A candidate's style profile: their line images + text, consent, metrics."""
+"""A handwriting style profile (a "font" in the Studio): line images + text, metrics, optional consent record."""
 import json
 import shutil
 from dataclasses import asdict, dataclass, field
@@ -8,10 +8,6 @@ import numpy as np
 from PIL import Image
 
 from hwmimic.imaging import ink_band, ink_mask, resize_to_height
-
-
-class ConsentMissing(RuntimeError):
-    pass
 
 
 @dataclass
@@ -71,10 +67,6 @@ class StyleProfile:
 
     def usable_references(self, min_score: float = 0.5) -> list[LineSample]:
         return [s for s in self.lines if not s.excluded and (s.score is None or s.score >= min_score)]
-
-    def require_consent(self) -> None:
-        if self.consent is None:
-            raise ConsentMissing(f"profile '{self.slug}' has no consent record")
 
     def compute_metrics(self) -> None:
         wpc, body = [], []

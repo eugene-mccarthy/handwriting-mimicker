@@ -48,6 +48,27 @@ def test_retry_with_other_reference_then_flag(tmp_path):
     assert len(set(refs_used)) == 3
 
 
+def test_long_line_is_written_in_pieces_and_joined(tmp_path):
+    p = _profile(tmp_path)
+    p.metrics = {"wpc64": 64.0, "body64": 20.0}  # 12 characters per generated line
+    eng = FakeEngine()
+    text = "one two three four five six"
+    res = Generator(eng, FakeReader()).generate_lines(p, [LineRequest(text), LineRequest("short")], seed=1)
+    pieces = [t for _, texts in eng.calls for t in texts]
+    assert sorted(pieces) == sorted(["one two", "three four", "five six", "short"])
+    assert [r.text for r in res] == [text, "short"]
+    assert res[0].recognized == text and res[0].ok and not res[0].flagged
+    assert res[0].image.shape[1] > res[1].image.shape[1]  # one wide line image
+
+
+def test_a_bad_piece_flags_the_whole_line(tmp_path):
+    p = _profile(tmp_path)
+    p.metrics = {"wpc64": 64.0, "body64": 20.0}
+    eng = FakeEngine(bad_refs={"ref 0", "ref 1", "ref 2", "ref 3"})
+    res = Generator(eng, FakeReader()).generate_lines(p, [LineRequest("one two three four five six")], seed=1)
+    assert len(res) == 1 and res[0].flagged
+
+
 def test_deterministic(tmp_path):
     p = _profile(tmp_path)
     reqs = [LineRequest(t) for t in ["one", "two", "three"]]
