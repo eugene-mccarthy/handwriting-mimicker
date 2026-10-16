@@ -71,7 +71,7 @@ def write_text(profile: StyleProfile, text: str, box: TextBox, style: Style, see
     flagged = [r for r in results if r.flagged]
     if flagged and not allow_flagged:
         raise FlaggedLines(flagged)
-    return layout_block([r.image for r in results], box, style, seed, profile.metrics.get("body64")), results
+    return layout_block([r.image for r in results], box, style, seed), results
 
 
 @app.command()

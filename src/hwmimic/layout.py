@@ -5,6 +5,8 @@ import re
 from dataclasses import dataclass, field
 
 import numpy as np
+from PIL import Image
+from skimage.morphology import skeletonize
 
 from hwmimic.imaging import ink_band, ink_mask
 from hwmimic.render.vector import pen_level, trace_outlines
@@ -13,6 +15,16 @@ PT_MM = 25.4 / 72
 BODY_PER_EM = 0.5  # letter body (x-height) as a fraction of the point size
 ENGINE_LINE_PX = 1024  # Emuru writes at most 128 latent columns x 8 px per line
 ENGINE_FILL = 0.8  # generated hands run wider than the reference estimate; leave headroom
+# A line a touch wider than the box is narrowed to fit rather than the whole text rewrapped:
+# a hand's lines already vary about +-8% in width per character, so 7% doesn't show.
+FIT_SQUEEZE = 1.07
+MAX_WIDEN_PX = 2.5  # most a line's pen is thickened or thinned to reach the chosen width
+# Pen width as a fraction of the letter-body height: at the thinnest pen, plus what the
+# boldest adds. The default (0.5) draws about 0.6-0.7 mm at 14 pt.
+PEN_BODY = (0.12, 0.24)
+# Written lines run wider for their letter size than the sample sheet they learn from
+# (about 1.1-1.4x by font). Until a font has learned its own ratio, assume this much.
+GENERATED_WIDER = 1.25
 
 
 @dataclass
@@ -68,14 +80,31 @@ def body_mm(size_pt: float) -> float:
     return size_pt * PT_MM * BODY_PER_EM
 
 
-def chars_per_line(box_width_mm: float, size_pt: float, metrics: dict) -> int:
-    """How many characters of this hand fill the box's width. Lines longer than the engine
-    can write in one go are written in pieces (see split_for_engine)."""
+def width_ratio(metrics: dict) -> float:
+    """A written line's width per character over its letter-body height, for this hand:
+    learned from what it has written ("gen_ratio"), else estimated from its sample sheet."""
     body, wpc = metrics.get("body64") or 0, metrics.get("wpc64") or 0
     if body <= 0 or wpc <= 0:
         raise ValueError("profile has no usable metrics")
-    mm_per_px = body_mm(size_pt) / body
-    return max(8, int(box_width_mm / (wpc * mm_per_px)))
+    return metrics.get("gen_ratio") or wpc / body * GENERATED_WIDER
+
+
+def chars_per_line(box_width_mm: float, size_pt: float, metrics: dict) -> int:
+    """How many characters of this hand fill the box's width. Lines longer than the engine
+    can write in one go are written in pieces (see split_for_engine)."""
+    return max(8, int(box_width_mm / (width_ratio(metrics) * body_mm(size_pt))))
+
+
+def measured_ratio(lines: list[tuple[np.ndarray, str]]) -> float | None:
+    """The width ratio (see width_ratio) of lines actually written: the median over lines
+    long enough to say."""
+    rs = []
+    for img, text in lines:
+        cols = np.flatnonzero(ink_mask(img).any(0))
+        top, bottom = ink_band(img)
+        if len(text) >= 10 and len(cols):
+            rs.append((cols[-1] - cols[0] + 1) / len(text) / max(1, bottom - top))
+    return float(np.median(rs)) if rs else None
 
 
 def engine_chars(metrics: dict) -> int:
@@ -113,10 +142,17 @@ def split_for_engine(text: str, max_chars: int) -> list[str]:
 
 
 def join_segments(images: list[np.ndarray], gap_px: int) -> np.ndarray:
-    """One line image from pieces written separately: ink trimmed at the sides, baselines
-    lined up, a word's gap between them."""
+    """One line image from pieces written separately: each resized to the pieces' typical
+    letter size (the engine writes each line at its own size), ink trimmed at the sides,
+    baselines lined up, a word's gap between them."""
+    bodies = [b - t for t, b in (ink_band(img) for img in images)]
+    target = float(np.median(bodies))
     pieces = []
-    for img in images:
+    for img, body in zip(images, bodies):
+        if abs(body / target - 1) > 0.03:
+            f = target / body
+            size = (max(1, round(img.shape[1] * f)), max(1, round(img.shape[0] * f)))
+            img = np.asarray(Image.fromarray(img).resize(size, Image.BICUBIC))
         cols = np.flatnonzero(ink_mask(img).any(0))
         if len(cols):
             pieces.append((img[:, max(0, cols[0] - 2):cols[-1] + 3], ink_band(img)[1]))
@@ -134,36 +170,50 @@ def join_segments(images: list[np.ndarray], gap_px: int) -> np.ndarray:
     return out
 
 
-def body_px(lines: list[np.ndarray]) -> float:
-    """A piece's typical letter-body height in pixels, when the hand's own isn't known."""
-    bands = [b - t for t, b in (ink_band(img) for img in lines)]
-    return float(np.median(bands)) if bands else 1.0
+def line_scale(img: np.ndarray, style: Style) -> float:
+    """mm per pixel that brings this line's letter body to the style's size."""
+    top, bottom = ink_band(img)
+    return body_mm(style.size_pt) / max(1, bottom - top)
 
 
-def line_width_mm(img: np.ndarray, style: Style, body: float | None = None) -> float:
+def stroke_px(gray: np.ndarray, level: float) -> float:
+    """Typical pen-stroke width in pixels at this contour level: inked area over the length
+    of the strokes' centre lines."""
+    mask = gray < 255 * (1 - level)
+    length = int(skeletonize(mask).sum())
+    return float(mask.sum() / length) if length else 0.0
+
+
+def line_width_mm(img: np.ndarray, style: Style) -> float:
     """Drawn width of one generated line at this style, without tracing its outlines.
     Counts columns as dark as the pen's contour level, plus a pixel each side for the
     blur that tracing applies; tilt changes the width by well under 1%."""
-    scale = body_mm(style.size_pt) / max(1.0, body or body_px([img]))
     cols = np.flatnonzero((img < 255 * (1 - pen_level(style.pen))).any(0))
-    return float(cols[-1] - cols[0] + 3) * scale if len(cols) else 0.0
+    return float(cols[-1] - cols[0] + 3) * line_scale(img, style) if len(cols) else 0.0
 
 
-def layout_block(lines: list[np.ndarray], box: TextBox, style: Style, seed: int,
-                 body: float | None = None) -> Block:
-    """Place lines in the box. Every line gets the same scale, from the hand's letter-body
-    height in pixels (`body`, else the piece's median): the engine draws every line at the
-    same size and pen, and scaling each line by its own measured body made short or
-    capital-heavy lines come out larger and with a thicker pen."""
+def pen_mm(style: Style) -> float:
+    """The pen width the style asks for, in mm: in proportion to the letter size."""
+    return body_mm(style.size_pt) * (PEN_BODY[0] + PEN_BODY[1] * float(np.clip(style.pen, 0, 1)))
+
+
+def layout_block(lines: list[np.ndarray], box: TextBox, style: Style, seed: int) -> Block:
+    """Place lines in the box, each scaled so its letters are the style's size. The engine
+    writes each line at its own size with the same pen, so scaling alone gives the lines
+    (and pieces written at different times) different pen widths; each line's strokes are
+    thickened or thinned to the style's pen width instead."""
     rng = random.Random(seed)
     bmm = body_mm(style.size_pt)
     step = style.size_pt * PT_MM * style.line_spacing
     level = pen_level(style.pen)
-    scale = bmm / max(1.0, body or body_px(lines))
+    scales = [line_scale(img, style) for img in lines]
+    strokes = [stroke_px(img, level) * k for img, k in zip(lines, scales)]  # in mm
+    target = pen_mm(style)
     placed, boxes, overflow = [], [], False
     baseline = bmm * 1.8  # room for ascenders above the first line's body
-    for img in lines:
+    for img, scale, stroke in zip(lines, scales, strokes):
         bottom = ink_band(img)[1]
+        widen = float(np.clip((target - stroke) / scale, -MAX_WIDEN_PX, MAX_WIDEN_PX)) if stroke else 0.0
         ca, sa = 1.0, 0.0
         if style.natural:
             angle = math.radians(rng.uniform(-0.6, 0.6))
@@ -174,7 +224,7 @@ def layout_block(lines: list[np.ndarray], box: TextBox, style: Style, seed: int,
         # Trace first, then position from the traced extent: outlines sit a fraction of a
         # pixel outside the ink, so positioning from raw ink columns can spill past the box.
         line_polys = []
-        for poly in trace_outlines(img, level=level):
+        for poly in trace_outlines(img, level=level, widen=widen):
             p = (poly - [0, bottom]) * scale  # origin: line baseline
             p = np.stack([p[:, 0] * ca - p[:, 1] * sa, p[:, 0] * sa + p[:, 1] * ca], 1)
             line_polys.append(p)
@@ -185,14 +235,18 @@ def layout_block(lines: list[np.ndarray], box: TextBox, style: Style, seed: int,
         lo = min(p[:, 0].min() for p in line_polys)
         hi = max(p[:, 0].max() for p in line_polys)
         width = hi - lo
+        if box.width_mm < width <= box.width_mm * FIT_SQUEEZE:
+            k = box.width_mm / width
+            line_polys = [np.stack([lo + (p[:, 0] - lo) * k, p[:, 1]], 1) for p in line_polys]
+            width = box.width_mm
         if box.align == "right":
             x0 = box.width_mm - width
         elif box.align == "centre":
             x0 = (box.width_mm - width) / 2
         else:
             x0 = 0.0
-            if style.natural:
-                x0 += rng.uniform(0, 0.6)
+            if style.natural:  # a little drift from the margin, never past the box's edge
+                x0 += min(rng.uniform(0, 0.6), max(0.0, box.width_mm - width))
         moved = [p + [x0 - lo, baseline + dy] for p in line_polys]
         placed.extend(moved)
         pts = np.concatenate(moved)

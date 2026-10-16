@@ -240,6 +240,14 @@ kbd { font: inherit; font-size: .8em; font-weight: 700; padding: 0 .35em; border
 .tally.ok { color: var(--ok); }
 .tally.warn { color: var(--flag-text); }
 
+/* the page: the writing area sits inside the margins, shown as a dashed guide */
+fieldset.paper, fieldset.margins { display: flex; flex-direction: column; gap: .5rem; }
+.quad { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem .75rem; }
+.quad > * { min-width: 0; }
+.area-note.warn { color: var(--warn); }
+.box .area { position: absolute; outline: 1px dashed #b9c3cf; }
+.box .area.flush { outline: none; }
+
 /* each written line is a button laid over the ink: choose it to see its takes */
 .box .lines { position: absolute; inset: 0; }
 .line { position: absolute; left: 0; width: 100%; margin: 0; padding: 0; border: 0; border-radius: 4px; background: transparent; cursor: pointer; font: inherit; }

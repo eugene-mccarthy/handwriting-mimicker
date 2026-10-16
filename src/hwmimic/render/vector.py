@@ -1,4 +1,5 @@
 """Trace a grayscale handwriting image into smooth filled outlines (even-odd)."""
+import cv2
 import numpy as np
 from PIL import Image, ImageFilter
 from skimage import measure
@@ -30,11 +31,18 @@ def _rdp(points: np.ndarray, eps: float) -> np.ndarray:
     return np.vstack([a, b])
 
 
-def trace_outlines(gray: np.ndarray, level: float = 0.3, upscale: int = 4, tolerance: float = 0.35) -> list[np.ndarray]:
+def trace_outlines(gray: np.ndarray, level: float = 0.3, upscale: int = 4, tolerance: float = 0.35,
+                   widen: float = 0.0) -> list[np.ndarray]:
+    """`widen` thickens (or, negative, thins) every stroke by that many source pixels in all."""
     img = Image.fromarray(gray)
     big = img.resize((img.width * upscale, img.height * upscale), Image.BICUBIC)
     big = big.filter(ImageFilter.GaussianBlur(upscale * 0.6))
-    ink = np.pad(1.0 - np.asarray(big, dtype=float) / 255.0, PAD)
+    ink = 1.0 - np.asarray(big, dtype=np.float32) / 255.0
+    r = int(round(abs(widen) * upscale / 2))  # each side grows or shrinks by half
+    if r:
+        disk = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+        ink = (cv2.dilate if widen > 0 else cv2.erode)(ink, disk)
+    ink = np.pad(ink.astype(float), PAD)
     polys = []
     for c in measure.find_contours(ink, level):
         if len(c) < 8:

@@ -1,4 +1,5 @@
 import io
+import re
 import xml.etree.ElementTree as ET
 
 import numpy as np
@@ -82,6 +83,11 @@ def test_index_and_profiles(client):
     assert ps["jane"]["ready"] and not ps["empty"]["ready"]  # no sample lines yet
     assert "consent" not in ps["jane"]
     assert client.get(f"/api/profiles/jane/lines/{ps['jane']['sample_line']}.png").headers["content-type"] == "image/png"
+
+
+def test_page_and_scripts_are_rechecked_on_every_load(client):
+    assert client.get("/").headers["cache-control"] == "no-cache"
+    assert client.get("/static/app.js").headers["cache-control"] == "no-cache"
 
 
 def test_write_render_and_export(client):
@@ -221,13 +227,46 @@ def test_a_long_line_fills_a_wide_box_in_one_line(client):
     assert len(client.calls) == 2 and set(text.split()) == set(" ".join(client.calls).split())  # in pieces
 
 
+def test_a_font_learns_how_wide_it_writes(client):
+    from hwmimic.config import data_dir
+    jane = lambda: StyleProfile.load(data_dir() / "profiles" / "jane").metrics  # noqa: E731
+    assert "gen_ratio" not in jane()
+    _write(client, text="Thank you for your support last week.", box_w=150)
+    first = jane()["gen_ratio"]
+    assert first > 0
+    _write(client, text="A second note to learn from", box_w=150)
+    assert jane()["gen_ratio"] > 0  # blended with what it wrote next
+
+
+def test_paper_and_margins_place_the_writing_on_the_page(client):
+    paper = {"box_w": 118, "box_h": 180, "page_w": 148, "page_h": 210, "margin_l": 15, "margin_t": 20}
+    jid = _write(client, text="Dear Helen,\nThank you", **paper)
+    view = client.post(f"/api/jobs/{jid}/render", json=paper).json()
+    assert view["page"] == {"w": 148, "h": 210, "x": 15, "y": 20}
+    moved = client.post(f"/api/jobs/{jid}/render", json={**paper, "margin_t": 40}).json()  # no rewrite needed
+    assert moved["page"]["y"] == 40 and moved["svg"] == view["svg"]
+    pdf = PdfReader(io.BytesIO(client.post(f"/api/jobs/{jid}/export", json={"fmt": "pdf", "settings": paper}).content))
+    box = pdf.pages[0].mediabox
+    assert abs(float(box.width) - 148 * 72 / 25.4) < 1 and abs(float(box.height) - 210 * 72 / 25.4) < 1
+    svg = ET.fromstring(client.post(f"/api/jobs/{jid}/export", json={"fmt": "svg", "settings": paper}).text)
+    assert svg.get("width") == "148mm"
+    xs = [float(v.split(",")[0]) for v in re.findall(r"[-\d.]+,[-\d.]+", svg[0].get("d"))]
+    assert min(xs) >= 15 - 0.5  # the left margin is kept
+
+
+def test_without_paper_the_page_is_the_box(client):
+    jid = _write(client, box_w=100, box_h=30)
+    assert client.post(f"/api/jobs/{jid}/render", json={"box_w": 100, "box_h": 30}).json()["page"] == \
+        {"w": 100, "h": 30, "x": 0, "y": 0}
+
+
 def test_render_says_where_each_line_is(client):
     jid = _write(client, text="Dear Helen,\nThank you\nfor reading", box_w=150, box_h=60)
     r = client.post(f"/api/jobs/{jid}/render", json={"box_w": 150, "box_h": 60}).json()
     boxes = r["line_boxes"]
     assert len(boxes) == 3 and all(x0 < x1 and y0 < y1 for x0, y0, x1, y1 in boxes)
     assert boxes[0][1] < boxes[1][1] < boxes[2][1]  # top to bottom, in mm from the box's corner
-    assert max(b[3] for b in boxes) <= r["content"]["h"] + 0.01
+    assert max(b[3] for b in boxes) <= r["content"]["h"] + 0.05  # content height is rounded to 0.1 mm
 
 
 def test_job_reports_elapsed_time(client):

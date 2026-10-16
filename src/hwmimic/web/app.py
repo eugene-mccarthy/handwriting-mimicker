@@ -32,8 +32,8 @@ from hwmimic.imaging import resize_to_height, trim
 from hwmimic.intake.form_photo import FormNotFound
 from hwmimic.intake.pdf import pdf_page_images
 from hwmimic.intake.segment import segment_lines
-from hwmimic.layout import (Style, TextBox, chars_per_line, format_address, layout_block, line_width_mm,
-                            wrap_text)
+from hwmimic.layout import (FIT_SQUEEZE, Block, Style, TextBox, chars_per_line, format_address, layout_block,
+                            line_width_mm, measured_ratio, wrap_text)
 from hwmimic.profile import StyleProfile
 from hwmimic.web import recipients as rcp
 from hwmimic.web.jobs import Job, JobRunner
@@ -53,6 +53,12 @@ class Settings(BaseModel):
     align: str = Field("left", pattern=r"^(left|centre|right)$")
     natural: bool = True
     seed: int = 0
+    # The paper the box sits on, and where (mm from its left and top edges). Without a
+    # paper the page is just the box.
+    page_w: float | None = Field(None, gt=0, le=1000)
+    page_h: float | None = Field(None, gt=0, le=1000)
+    margin_l: float = Field(0, ge=0, le=500)
+    margin_t: float = Field(0, ge=0, le=500)
 
     def box(self) -> TextBox:
         return TextBox(self.box_w, self.box_h, align=self.align)
@@ -125,8 +131,9 @@ def write_fitted(gen: Generator, profile: StyleProfile, text: str, box_w: float,
 def write_fitted_many(gen: Generator, profile: StyleProfile, texts: list[str], box_w: float, style: Style,
                       seed: int):
     """Wrap, write and check several texts in shared GPU batches. Any text whose hand comes
-    out wider than estimated is re-wrapped to the measured width and written again (at most
-    twice more); texts that fitted are kept."""
+    out more than a touch wider than estimated (layout narrows a line by up to FIT_SQUEEZE)
+    is re-wrapped to the measured width and written again (at most twice more); texts that
+    fitted are kept."""
     max_chars = [chars_per_line(box_w, style.size_pt, profile.metrics)] * len(texts)
     out: list = [None] * len(texts)
     todo = list(range(len(texts)))
@@ -141,15 +148,25 @@ def write_fitted_many(gen: Generator, profile: StyleProfile, texts: list[str], b
         still = []
         for i in todo:
             mine = [r for r, o in zip(results, owner) if o == i]
-            widest = max((line_width_mm(r.image, style, profile.metrics.get("body64")) for r in mine), default=0.0)
+            widest = max((line_width_mm(r.image, style) for r in mine), default=0.0)
             out[i] = mine
-            if widest > box_w and max_chars[i] > 8 and attempt < 2:
-                max_chars[i] = max(8, int(max_chars[i] * box_w / widest * 0.95))
+            if widest > box_w * FIT_SQUEEZE and max_chars[i] > 8 and attempt < 2:  # a little over is narrowed
+                max_chars[i] = max(8, int(max_chars[i] * box_w * FIT_SQUEEZE / widest))
                 still.append(i)
         todo = still
         if not todo:
             break
+    learn_width(profile, [(r.image, r.text) for rs in out if rs for r in rs])
     return out
+
+
+def learn_width(profile: StyleProfile, written: list) -> None:
+    """Fold what this hand just wrote into its width ratio, so the next wrap fits first time."""
+    seen = measured_ratio(written)
+    if seen and profile.metrics.get("wpc64"):
+        old = profile.metrics.get("gen_ratio")
+        profile.metrics["gen_ratio"] = round(seen if old is None else 0.7 * old + 0.3 * seen, 4)
+        profile.save()
 
 
 def create_app(inline_jobs: bool = False) -> FastAPI:
@@ -225,12 +242,19 @@ def create_app(inline_jobs: bool = False) -> FastAPI:
             return s.model_copy(update={"box_w": bw, "box_h": bh, "align": "left"})
         return s
 
+    def _page(s: Settings, page: dict) -> dict:
+        """Where the writing goes: an envelope's own geometry, else the chosen paper and margins."""
+        if "envelope" in page:
+            return page
+        return {"w": s.page_w or s.box_w, "h": s.page_h or s.box_h, "x": s.margin_l, "y": s.margin_t}
+
     def _preview(job: Job, s: Settings) -> dict:
         imgs, meta = _load_lines(job)
+        page = _page(s, meta["page"])
         s = _fit_page(s, meta["page"])
-        block = layout_block(imgs, s.box(), s.style(), s.seed, meta.get("body"))
+        block = layout_block(imgs, s.box(), s.style(), s.seed)
         return {"svg": to_svg(block, s.colour), "overflow": block.overflow, "lines": meta["lines"],
-                "flagged": sum(l["flagged"] for l in meta["lines"]), "page": meta["page"],
+                "flagged": sum(l["flagged"] for l in meta["lines"]), "page": page,
                 "box": {"w": s.box_w, "h": s.box_h}, "line_boxes": block.line_boxes,
                 "content": {"w": round(block.content_width(), 1), "h": round(block.content_height(), 1)}}
 
@@ -240,7 +264,7 @@ def create_app(inline_jobs: bool = False) -> FastAPI:
         job.message = "Writing and checking each line"
         results = write_fitted(Generator(engine, reader), profile, text, s.box_w, s.style(), s.seed)
         lines = [{"text": r.text, "take": 0, "takes": [_take(r)], **_take(r)} for r in results]
-        meta = {"profile": profile.slug, "body": profile.metrics.get("body64"), "lines": lines, "page": page}
+        meta = {"profile": profile.slug, "lines": lines, "page": page}
         _save_takes(job, [[r.image] for r in results], meta)
         return _preview(job, s)
 
@@ -354,16 +378,20 @@ def create_app(inline_jobs: bool = False) -> FastAPI:
         if flagged and not req.allow_flagged:
             raise HTTPException(409, f"{len(flagged)} line(s) didn't read back correctly. "
                                      "Regenerate, or tick 'Export anyway'.")
-        page = meta["page"]
-        s = _fit_page(req.settings, page)
-        block = layout_block(imgs, s.box(), s.style(), s.seed, meta.get("body"))
+        page = _page(req.settings, meta["page"])
+        s = _fit_page(req.settings, meta["page"])
+        block = layout_block(imgs, s.box(), s.style(), s.seed)
         name = f"handwriting-{job_id}.{req.fmt}"
+        if "envelope" not in page:  # SVG and PNG of a note are the whole paper too, margins kept
+            flat = Block([p + [page["x"], page["y"]] for p in block.polygons], page["w"], page["h"], block.overflow)
+        else:
+            flat = block  # an envelope's SVG/PNG is just the address, to place on a design
         if req.fmt == "svg":
-            return Response(to_svg(block, s.colour), media_type="image/svg+xml",
+            return Response(to_svg(flat, s.colour), media_type="image/svg+xml",
                             headers={"Content-Disposition": f'attachment; filename="{name}"'})
         out = job.dir / name
         if req.fmt == "png":
-            to_png(block, s.colour).save(out, dpi=(300, 300))
+            to_png(flat, s.colour).save(out, dpi=(300, 300))
             return FileResponse(out, media_type="image/png", filename=name)
         to_pdf([(block, page.get("x", 0), page.get("y", 0))], out, page["w"], page["h"], s.colour)
         return FileResponse(out, media_type="application/pdf", filename=name)
@@ -465,7 +493,7 @@ def create_app(inline_jobs: bool = False) -> FastAPI:
             if flagged:
                 flagged_rows.append({"row": i + 1, "lines": [f"{r.text} -> {r.recognized}" for r in flagged]})
             if not flagged or allow_flagged:
-                block = layout_block([r.image for r in results], box, s.style(), s.seed + i, p.metrics.get("body64"))
+                block = layout_block([r.image for r in results], box, s.style(), s.seed + i)
                 with tempfile.TemporaryDirectory() as td:
                     one = Path(td) / "p.pdf"
                     to_pdf([(block, bx, by)], one, page_w, page_h, s.colour)
@@ -630,6 +658,15 @@ def create_app(inline_jobs: bool = False) -> FastAPI:
         return jobs.submit("score", run).public()
 
     # ---------- page ----------
+
+    @app.middleware("http")
+    async def always_fresh(request, call_next):
+        """The page and its scripts are checked on every load, so an updated Studio never runs
+        an old app.js against a new page (a local server answers "not modified" instantly)."""
+        response = await call_next(request)
+        if request.url.path == "/" or request.url.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-cache"
+        return response
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 

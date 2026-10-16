@@ -47,12 +47,15 @@ function settingsFrom(form, extra = {}) {
     box_w: num("box_w", 120), box_h: num("box_h", 40), size_pt: num("size_pt", 14), spacing: num("spacing", 1.6),
     pen: num("pen", 0.5), colour: v("colour") ? v("colour").value : "#1f3a8a",
     align: v("align") ? v("align").value || "left" : "left", natural: v("natural") ? v("natural").checked : true,
-    seed: num("seed", 0), ...extra,
+    seed: num("seed", 0),
+    page_w: v("page_w") ? num("page_w", null) : null, page_h: v("page_h") ? num("page_h", null) : null,
+    margin_l: num("margin_l", 0), margin_t: num("margin_t", 0), ...extra,
   };
 }
 
 // Restore a form's look settings from last time, and keep them up to date.
-const REMEMBERED = ["size_pt", "pen", "spacing", "colour", "align", "natural", "box_w", "box_h", "envelope", "mode", "template"];
+const REMEMBERED = ["size_pt", "pen", "spacing", "colour", "align", "natural", "box_w", "box_h", "envelope", "mode", "template",
+  "paper", "page_w", "page_h", "margin_t", "margin_r", "margin_b", "margin_l", "margins_same"];
 function remember(form, key) {
   for (const [n, val] of Object.entries(store.get(`look.${key}`, {}))) {
     const el = form.elements[n];
@@ -339,7 +342,7 @@ const kinds = {
     form: wf, sheet: $("#sheet-write"), result: $("#result-write"), file: "handwriting",
     start: () => postJSON("/api/write", { profile: profile(), text: wf.elements.text.value, settings: settingsFrom(wf) }),
     sig: () => [profile(), wf.elements.text.value, wf.elements.box_w.value],
-    why: [FONT_CHANGED, "You've changed the text since this was written.", "The box is a different width now, so the text needs wrapping again."],
+    why: [FONT_CHANGED, "You've changed the text since this was written.", "The writing area is a different width now (paper or margins), so the text needs wrapping again."],
   },
   env: {
     form: ef, sheet: $("#sheet-env"), result: $("#result-env"), file: "envelope",
@@ -489,41 +492,91 @@ wf.elements.text.addEventListener("keydown", e => {
   if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); wf.requestSubmit(); }
 });
 
-// ---------- the Write tab's box: drawn to scale with rulers, resized by dragging ----------
+// ---------- the Write tab's page: paper and margins, drawn to scale with rulers ----------
 const cv = $("#canvas-write"), OFF = 16, RULER = 24;
 const canvas = { scale: 0 };
-const boxSize = k => {
-  const v = Number(wf.elements[k === "w" ? "box_w" : "box_h"].value);
-  return Math.min(400, Math.max(10, v || (k === "w" ? 120 : 40)));
-};
-const setBoxSize = (k, mm) => { wf.elements[k === "w" ? "box_w" : "box_h"].value = Math.round(Math.min(400, Math.max(10, mm))); };
+const PAPERS = { a6l: [148, 105], a6p: [105, 148], a5: [148, 210], a4: [210, 297], slip: [210, 99] };
+const SIDES = ["margin_t", "margin_r", "margin_b", "margin_l"];
+const mmOf = n => Math.max(0, Number(wf.elements[n].value) || 0);
+const clampPage = v => Math.round(Math.min(600, Math.max(20, v)));
+const pageSize = () => ({ w: clampPage(mmOf("page_w") || 148), h: clampPage(mmOf("page_h") || 210) });
+const margins = () => ({ t: mmOf("margin_t"), r: mmOf("margin_r"), b: mmOf("margin_b"), l: mmOf("margin_l") });
+const tidy = v => String(Math.round(v * 10) / 10);
 
-// Zoom so the box fits comfortably; only re-zoom when it no longer fits or has become tiny.
+// The writing area is the paper less its margins; the text wraps to its width.
+function syncArea() {
+  const p = pageSize(), m = margins(), w = p.w - m.l - m.r, h = p.h - m.t - m.b;
+  wf.elements.box_w.value = tidy(Math.max(10, w));
+  wf.elements.box_h.value = tidy(Math.max(10, h));
+  const note = $(".area-note", wf), cramped = w < 10 || h < 10;
+  note.textContent = cramped ? "The margins leave almost no room to write. Make them smaller." : `Writing area ${tidy(w)} × ${tidy(h)} mm.`;
+  note.classList.toggle("warn", cramped);
+}
+
+function setPage(k, mm) {
+  wf.elements[k === "w" ? "page_w" : "page_h"].value = clampPage(mm);
+  matchPaper();
+  syncArea();
+}
+// Name the paper when its size is a known one, else call it custom.
+function matchPaper() {
+  const { w, h } = pageSize();
+  wf.elements.paper.value = Object.keys(PAPERS).find(k => PAPERS[k][0] === w && PAPERS[k][1] === h) || "custom";
+}
+
+let pageTyping;
+function pageChanged(now = false) {
+  syncArea(); fitScale(); drawCanvas(); markStale();
+  clearTimeout(pageTyping);
+  pageTyping = setTimeout(() => { if (state.write) render("write").catch(() => {}); }, now ? 0 : 300);
+}
+wf.elements.paper.addEventListener("change", () => {
+  const size = PAPERS[wf.elements.paper.value];
+  if (size) [wf.elements.page_w.value, wf.elements.page_h.value] = size;
+  pageChanged(true);
+});
+for (const n of ["page_w", "page_h"]) wf.elements[n].addEventListener("input", () => { matchPaper(); pageChanged(); });
+for (const n of SIDES) {
+  wf.elements[n].addEventListener("input", () => {
+    if (wf.elements.margins_same.checked) SIDES.forEach(o => { if (o !== n) wf.elements[o].value = wf.elements[n].value; });
+    pageChanged();
+  });
+}
+wf.elements.margins_same.addEventListener("change", () => {
+  if (wf.elements.margins_same.checked) SIDES.forEach(o => { wf.elements[o].value = wf.elements.margin_t.value; });
+  pageChanged(true);
+});
+syncArea();
+
+// Zoom so the page fits comfortably; only re-zoom when it no longer fits or has become tiny.
 function fitScale(force = false) {
   const stage = $(".stage", cv), availW = stage.clientWidth - OFF - 56;
   if (availW <= 0) return;
-  const availH = Math.max(220, window.innerHeight * 0.6), w = boxSize("w"), h = boxSize("h"), s = canvas.scale;
+  const { w, h } = pageSize(), availH = Math.max(260, window.innerHeight * 0.65), s = canvas.scale;
   if (force || !s || w * s > availW || h * s > availH || w * s < availW * 0.25) {
-    canvas.scale = Math.max(0.5, Math.min(availW / w, availH / h, 6) * 0.75);  // leave room to drag bigger
+    canvas.scale = Math.max(0.5, Math.min(availW / w, availH / h, 6) * 0.85);
   }
 }
 
 function drawCanvas() {
-  const s = canvas.scale, stage = $(".stage", cv), box = kinds.write.sheet;
+  const s = canvas.scale, stage = $(".stage", cv), page = kinds.write.sheet;
   if (!s || !stage.clientWidth) return;
-  const w = boxSize("w"), h = boxSize("h"), stageH = Math.max(h * s + OFF + 56, 220);
-  Object.assign(box.style, { left: `${OFF}px`, top: `${OFF}px`, width: `${w * s}px`, height: `${h * s}px` });
+  const { w, h } = pageSize(), m = margins(), stageH = Math.max(h * s + OFF + 56, 220);
+  Object.assign(page.style, { left: `${OFF}px`, top: `${OFF}px`, width: `${w * s}px`, height: `${h * s}px` });
+  const area = $(".area", page), bw = Number(wf.elements.box_w.value), bh = Number(wf.elements.box_h.value);
+  Object.assign(area.style, { left: `${(m.l / w) * 100}%`, top: `${(m.t / h) * 100}%`, width: `${(bw / w) * 100}%`, height: `${(bh / h) * 100}%` });
+  area.classList.toggle("flush", !(m.t || m.r || m.b || m.l));
   stage.style.height = `${stageH}px`;
   drawRuler($(".ruler.h", cv), stage.clientWidth, w, s, true);
   drawRuler($(".ruler.v", cv), stageH, h, s, false);
-  $(".dims", box).textContent = `${w} × ${h} mm`;
-  const [e, so] = [$(".handle.e", box), $(".handle.s", box)];
+  $(".dims", page).textContent = `${w} × ${h} mm`;
+  const [e, so] = [$(".handle.e", page), $(".handle.s", page)];
   e.setAttribute("aria-valuenow", w); e.setAttribute("aria-valuetext", `${w} millimetres wide`);
   so.setAttribute("aria-valuenow", h); so.setAttribute("aria-valuetext", `${h} millimetres tall`);
   placeTakebar();
 }
 
-// A ruler in millimetres, like a word processor's: white where the box is, ticks every mm or so.
+// A ruler in millimetres, like a word processor's: white where the page is, ticks every mm or so.
 function drawRuler(el, lengthPx, activeMm, s, across) {
   const total = Math.floor((lengthPx - OFF) / s), step = s >= 4 ? 1 : s >= 2 ? 2 : 5;
   const every = [10, 20, 50, 100].find(n => n * s >= 34) || 100;
@@ -548,20 +601,20 @@ function boxChanged() {
 }
 
 for (const [cls, dir] of [["e", "w"], ["s", "h"], ["se", "wh"]]) {
-  const handle = $(`.handle.${cls}`, cv), box = kinds.write.sheet;
+  const handle = $(`.handle.${cls}`, cv), page = kinds.write.sheet;
   handle.addEventListener("pointerdown", e => {
     e.preventDefault();
     handle.setPointerCapture(e.pointerId);
-    const start = { x: e.clientX, y: e.clientY, w: boxSize("w"), h: boxSize("h") };
-    box.classList.add("dragging");
+    const start = { x: e.clientX, y: e.clientY, ...pageSize() };
+    page.classList.add("dragging");
     const move = ev => {
-      if (dir.includes("w")) setBoxSize("w", start.w + (ev.clientX - start.x) / canvas.scale);
-      if (dir.includes("h")) setBoxSize("h", start.h + (ev.clientY - start.y) / canvas.scale);
+      if (dir.includes("w")) setPage("w", start.w + (ev.clientX - start.x) / canvas.scale);
+      if (dir.includes("h")) setPage("h", start.h + (ev.clientY - start.y) / canvas.scale);
       drawCanvas();
     };
     const end = () => {
       handle.removeEventListener("pointermove", move);
-      box.classList.remove("dragging");
+      page.classList.remove("dragging");
       boxChanged();
     };
     handle.addEventListener("pointermove", move);
@@ -573,30 +626,23 @@ for (const [cls, dir] of [["e", "w"], ["s", "h"], ["se", "wh"]]) {
       const d = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[e.key];
       if (!d) return;
       e.preventDefault();
-      setBoxSize(dir, boxSize(dir) + d * (e.shiftKey ? 10 : 1));
+      setPage(dir, pageSize()[dir] + d * (e.shiftKey ? 10 : 1));
       boxChanged();
     });
   }
 }
-let boxTyping;
-for (const n of ["box_w", "box_h"]) {
-  wf.elements[n].addEventListener("input", () => {
-    fitScale(); drawCanvas();
-    clearTimeout(boxTyping);
-    boxTyping = setTimeout(() => { if (state.write) render("write").catch(() => {}); }, 300);
-  });
-}
 let resizing;
 window.addEventListener("resize", () => { clearTimeout(resizing); resizing = setTimeout(() => { fitScale(true); drawCanvas(); }, 150); });
 
-// Offer to make the box exactly as tall as the writing.
+// On a custom-sized page, offer to make the page exactly as tall as the writing needs.
 function syncFit(data) {
   const b = $(".fit", kinds.write.result);
   if (!b) return;
-  const want = Math.min(400, Math.max(10, Math.ceil(data.content.h + 2))), have = boxSize("h");
-  b.hidden = !data.content.h || Math.abs(want - have) < 3;
-  b.textContent = want > have ? `Make the box taller to fit the writing (${want} mm)` : `Trim the box to the writing (${want} mm tall)`;
-  b.onclick = () => { setBoxSize("h", want); boxChanged(); };
+  const m = margins(), have = pageSize().h;
+  const want = clampPage(Math.ceil(data.content.h + 2 + m.t + m.b));
+  b.hidden = wf.elements.paper.value !== "custom" || !data.content.h || Math.abs(want - have) < 3;
+  b.textContent = want > have ? `Make the page taller to fit the writing (${want} mm)` : `Trim the page to the writing (${want} mm tall)`;
+  b.onclick = () => { setPage("h", want); boxChanged(); };
 }
 
 // ---------- the Write tab's lines: pick one, flip between its takes, or write a new take ----------
@@ -687,8 +733,8 @@ function selectLine(i, focus = false) {
 
 // The takes bar sits just under the chosen line, or just over it if there's no room below.
 function placeTakebar() {
-  const d = lines.data, l = d?.lines[lines.sel], b = d?.line_boxes?.[lines.sel], box = kinds.write.sheet;
-  bar.hidden = !l || !b || box.classList.contains("busy");
+  const d = lines.data, l = d?.lines[lines.sel], b = d?.line_boxes?.[lines.sel], page = kinds.write.sheet;
+  bar.hidden = !l || !b || page.classList.contains("busy");
   if (bar.hidden) return;
   $(".tb-count", bar).textContent = `Take ${l.take + 1} of ${l.takes.length}`;
   const v = $(".tb-verdict", bar);
@@ -696,10 +742,11 @@ function placeTakebar() {
   v.className = `tb-verdict ${lines.busy ? "" : l.flagged ? "bad" : "ok"}`;
   $(".tb-prev", bar).disabled = $(".tb-next", bar).disabled = lines.busy || l.takes.length < 2;
   $(".tb-new", bar).disabled = lines.busy;
-  const perMm = box.offsetHeight / d.box.h, stage = bar.parentElement;
-  bar.style.left = `${box.offsetLeft}px`;
-  bar.style.maxWidth = `${Math.max(240, stage.clientWidth - box.offsetLeft - 8)}px`;
-  const below = box.offsetTop + b[3] * perMm + 10, above = box.offsetTop + b[1] * perMm - bar.offsetHeight - 10;
+  const area = $(".area", page), stage = bar.parentElement, perMm = area.offsetHeight / d.box.h;
+  const left = page.offsetLeft + area.offsetLeft, top = page.offsetTop + area.offsetTop;
+  bar.style.left = `${left}px`;
+  bar.style.maxWidth = `${Math.max(240, stage.clientWidth - left - 8)}px`;
+  const below = top + b[3] * perMm + 10, above = top + b[1] * perMm - bar.offsetHeight - 10;
   bar.style.top = `${below + bar.offsetHeight <= stage.offsetHeight || above < 0 ? below : above}px`;
 }
 

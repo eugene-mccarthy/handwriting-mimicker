@@ -34,6 +34,15 @@ def test_layout_left_aligned_fits_and_scales_to_size():
     assert pts[:, 1].max() - pts[:, 1].min() > 14 * PT_MM * 1.6 * 0.8
 
 
+def test_a_line_a_touch_too_wide_is_narrowed_to_fit():
+    line = _line("a line that is slightly too long", 400)
+    style = Style(size_pt=14, natural=True)
+    natural = layout_block([line], TextBox(1000, 30), style, 0).content_width()
+    block = layout_block([line], TextBox(natural / 1.05, 30), style, 0)  # 5% too wide
+    assert not block.overflow and block.content_width() <= natural / 1.05 + 0.01
+    assert layout_block([line], TextBox(natural / 1.2, 30), style, 0).overflow  # 20%: too much
+
+
 def test_layout_reports_overflow():
     block = layout_block([_line(w=900)] * 6, TextBox(40, 10), Style(size_pt=20, natural=False), seed=0)
     assert block.overflow
@@ -64,6 +73,23 @@ def test_lines_fill_the_box_and_the_engine_limit_is_separate():
     assert engine_chars({}) == 0
 
 
+def test_wrap_uses_the_width_a_font_has_learned():
+    sheet = {"wpc64": 20.0, "body64": 20.0}
+    learned = {**sheet, "gen_ratio": 1.5}
+    assert chars_per_line(150, 14, learned) < chars_per_line(150, 14, sheet)  # it writes wider than its sheet
+    assert abs(chars_per_line(150, 14, learned) - 150 / (1.5 * body_mm(14))) <= 1
+
+
+def test_measured_ratio_of_written_lines():
+    from hwmimic.layout import measured_ratio
+    img = _line("handwriting line", 400)
+    cols = np.flatnonzero((img < 128).any(0))
+    top, bottom = ink_band(img)
+    r = measured_ratio([(img, "handwriting line"), (img, "short")])  # short lines don't count
+    assert r is not None and abs(r - (cols[-1] - cols[0] + 1) / 16 / (bottom - top)) < 0.1
+    assert measured_ratio([(img, "short")]) is None
+
+
 def test_split_for_engine_makes_few_even_pieces_at_spaces():
     text = "It is with great regret that I inform you that Cllr Stuart Allen"
     parts = split_for_engine(text, 34)
@@ -85,16 +111,34 @@ def test_join_segments_lines_up_baselines_with_a_gap():
     assert joined.shape[1] < 600 and cols[0] < 5  # sides trimmed
 
 
-def test_every_line_gets_the_same_scale():
-    # A lowercase line and one full of capitals and descenders measure different letter
-    # bodies; laid out with the hand's body height, both keep the engine's proportions.
-    low, tall = _line("minimum annum", 400), _line("Hydrology Typhoon", 400)
-    assert ink_band(low) != ink_band(tall)
+def test_lines_get_the_same_letter_size_and_the_same_pen():
+    # The engine writes each line at its own size but with the same pen. Scaled to one
+    # letter size, the line written small would get a thicker pen than the one written big.
+    from skimage.morphology import skeletonize
+
+    from hwmimic.export import to_png
+    from hwmimic.layout import stroke_px
+
+    def drawn(size):
+        img = Image.new("L", (900, 96), 255)
+        ImageDraw.Draw(img).text((5, 10), "minimum annum", fill=0, font=ImageFont.load_default(size=size),
+                                 stroke_width=1, stroke_fill=0)
+        return np.asarray(img)
+    small, big = drawn(26), drawn(44)
     style = Style(size_pt=14, natural=False)
-    block = layout_block([low, tall], TextBox(400, 80), style, 0, body=20.0)
-    px = [np.ptp(np.flatnonzero((im < 128).any(0))) for im in (low, tall)]
-    mm = [b[2] - b[0] for b in block.line_boxes]
-    assert abs(mm[0] / px[0] - mm[1] / px[1]) < 0.01 * body_mm(14) / 20.0 * 5
+    level = 0.3
+    raw = [stroke_px(im, level) / (ink_band(im)[1] - ink_band(im)[0]) for im in (small, big)]
+    assert raw[0] / raw[1] > 1.2  # without matching, the small line's pen would be 20%+ thicker
+    block = layout_block([small, big], TextBox(200, 40), Style(size_pt=14, pen=(0.55 - level) / 0.45, natural=False), 0)
+    k = 800 / 25.4
+    ink = np.asarray(to_png(block, "#000000", dpi=800))[..., 3] > 127
+    pens, heights = [], []
+    for x0, y0, x1, y1 in block.line_boxes:
+        m = ink[int(y0 * k):int(y1 * k) + 1, int(x0 * k):int(x1 * k) + 1]
+        pens.append(m.sum() / skeletonize(m).sum() / k)
+        heights.append(y1 - y0)
+    assert abs(pens[0] - pens[1]) / max(pens) < 0.12
+    assert abs(heights[0] - heights[1]) / max(heights) < 0.1  # and the same letter size
 
 
 def test_line_width_estimate_matches_traced_outlines():

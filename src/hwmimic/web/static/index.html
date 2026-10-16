@@ -36,12 +36,35 @@
 Thank you for taking the time to read my letter.</textarea>
           </label>
           <p class="hint">Press <kbd>Ctrl</kbd> + <kbd>Enter</kbd> to write it.</p>
-          <fieldset class="pair">
-            <legend>Box size</legend>
-            <label>Width (mm)<input name="box_w" type="number" min="10" max="400" value="120"></label>
-            <label>Height (mm)<input name="box_h" type="number" min="10" max="400" value="40"></label>
+          <fieldset class="paper">
+            <legend>Paper</legend>
+            <select name="paper" aria-label="Paper size">
+              <option value="custom">Custom size</option>
+              <option value="a6l">Card A6, landscape (148 × 105 mm)</option>
+              <option value="a6p">Card A6, portrait (105 × 148 mm)</option>
+              <option value="a5" selected>Letter A5 (148 × 210 mm)</option>
+              <option value="a4">Letter A4 (210 × 297 mm)</option>
+              <option value="slip">Compliments slip (210 × 99 mm)</option>
+            </select>
+            <div class="pair">
+              <label>Width (mm)<input name="page_w" type="number" min="20" max="600" value="148"></label>
+              <label>Height (mm)<input name="page_h" type="number" min="20" max="600" value="210"></label>
+            </div>
           </fieldset>
-          <p class="hint">Or drag the edges of the box. The text wraps to the box's width.</p>
+          <fieldset class="margins">
+            <legend>Margins (mm)</legend>
+            <label class="check"><input name="margins_same" type="checkbox" checked> Same on every side</label>
+            <div class="quad">
+              <label>Top<input name="margin_t" type="number" min="0" max="200" value="15"></label>
+              <label>Right<input name="margin_r" type="number" min="0" max="200" value="15"></label>
+              <label>Bottom<input name="margin_b" type="number" min="0" max="200" value="15"></label>
+              <label>Left<input name="margin_l" type="number" min="0" max="200" value="15"></label>
+            </div>
+            <p class="hint area-note" aria-live="polite"></p>
+          </fieldset>
+          <input name="box_w" type="hidden" value="118">
+          <input name="box_h" type="hidden" value="180">
+          <p class="hint">The text wraps to the writing area. You can also drag the page's edges.</p>
           <div class="actions">
             <button type="submit" class="primary">Write it</button>
             <button type="button" class="ghost again" hidden>Write it all again</button>
@@ -56,10 +79,12 @@ Thank you for taking the time to read my letter.</textarea>
           <div class="ruler v" aria-hidden="true"></div>
           <div class="stage">
             <div class="box" id="sheet-write">
-              <div class="ink"><p class="empty">Type what to write and press <b>Write it</b>.</p></div>
-              <div class="lines" role="group" aria-label="Written lines: choose one to see its takes"></div>
-              <span class="handle e" role="slider" tabindex="0" aria-label="Box width in millimetres" aria-valuemin="10" aria-valuemax="400"></span>
-              <span class="handle s" role="slider" tabindex="0" aria-label="Box height in millimetres" aria-valuemin="10" aria-valuemax="400"></span>
+              <div class="area">
+                <div class="ink"><p class="empty">Type what to write and press <b>Write it</b>.</p></div>
+                <div class="lines" role="group" aria-label="Written lines: choose one to see its takes"></div>
+              </div>
+              <span class="handle e" role="slider" tabindex="0" aria-label="Page width in millimetres" aria-valuemin="20" aria-valuemax="600"></span>
+              <span class="handle s" role="slider" tabindex="0" aria-label="Page height in millimetres" aria-valuemin="20" aria-valuemax="600"></span>
               <span class="handle se" aria-hidden="true"></span>
               <span class="dims" aria-hidden="true"></span>
             </div>
