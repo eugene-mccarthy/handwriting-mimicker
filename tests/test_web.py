@@ -356,14 +356,25 @@ def test_stopping_a_merge_keeps_the_finished_pieces(client):
     assert client.post(f"/api/jobs/{r['id']}/cancel").status_code == 409  # already finished
 
 
-def _letter_pdf(tmp_path, lines=("Dear Helen, thank you", "for reading my letter", "Best wishes, Jane")):
+def _letter_pdf(tmp_path, lines=("Dear Helen, thank you", "for reading my letter", "Best wishes, Jane"), fmt="PDF"):
     page = Image.new("L", (1200, 900), 255)
     d = ImageDraw.Draw(page)
     for k, t in enumerate(lines):
         d.text((100, 150 + k * 160), t, fill=0, font=ImageFont.load_default(size=56))
-    pdf = tmp_path / "letter.pdf"
-    page.save(pdf, "PDF", resolution=150)
-    return pdf.read_bytes()
+    out = tmp_path / f"letter.{fmt.lower()}"
+    page.save(out, fmt, resolution=150)
+    return out.read_bytes()
+
+
+def test_letter_can_be_a_photo(client, tmp_path):
+    files = {"pdf": ("letter.jpg", _letter_pdf(tmp_path, fmt="JPEG"), "image/jpeg")}
+    job = client.post("/api/letter/lines", files=files).json()
+    assert job["status"] == "done" and len(job["result"]["lines"]) == 3, job
+    data = {"name": "Photo hand", "transcript": "Dear Helen, thank you\nfor reading my letter\nBest wishes, Jane"}
+    r = client.post("/api/profiles/from-letter", data=data, files=files)
+    assert r.status_code == 200 and r.json() == {"slug": "photo-hand", "lines": 3}, r.text
+    bad = client.post("/api/profiles/from-letter", data={**data, "force": "true"}, files={"pdf": ("x.jpg", b"not an image")})
+    assert bad.status_code == 422 and "JPG or PNG" in bad.json()["detail"]
 
 
 def test_letter_lines_are_read_for_checking(client, tmp_path):

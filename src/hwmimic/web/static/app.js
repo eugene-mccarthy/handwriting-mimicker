@@ -312,7 +312,7 @@ af.addEventListener("submit", async e => {
   fd.set("force", ae.force.checked ? "true" : "false");
   if (letter) {
     const rows = $$("#letter-lines li");
-    if (!ae.pdf.files.length || !rows.length) return say(af, "Choose the scanned letter (PDF), then check what each line says.", true);
+    if (!ae.pdf.files.length || !rows.length) return say(af, "Choose the scanned or photographed letter, then check what each line says.", true);
     const blank = rows.find(li => !li.classList.contains("skipped") && !$("input[type=text]", li).value.trim());
     if (blank) { $("input[type=text]", blank).focus(); return say(af, `Type what line ${Number(blank.dataset.index) + 1} says, or tick Skip.`, true); }
     fd.set("pdf", ae.pdf.files[0]);

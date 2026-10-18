@@ -230,7 +230,7 @@ Thank you for your support.</textarea>
           <label class="option"><input type="radio" name="source" value="form" checked>
             <span><b>A sample sheet</b>Someone copies twelve short lines onto a printed sheet, which takes about ten minutes. This gives the best likeness.</span></label>
           <label class="option"><input type="radio" name="source" value="letter">
-            <span><b>A letter they've already written</b>Upload a scan (PDF). Each line is read automatically, and you correct anything it gets wrong.</span></label>
+            <span><b>A letter they've already written</b>Upload a scan or photo (PDF, JPG or PNG). Each line is read automatically, and you correct anything it gets wrong.</span></label>
         </fieldset>
 
         <div class="step src-form">
@@ -245,8 +245,9 @@ Thank you for your support.</textarea>
           <p class="hint">The whole page, flat and well lit, with all four corner squares showing.</p>
         </div>
         <div class="step src-letter" hidden>
-          <h3><span class="n">1</span>Choose the scanned letter</h3>
-          <input name="pdf" type="file" accept="application/pdf" aria-label="Scanned letter (PDF)">
+          <h3><span class="n">1</span>Choose the scanned or photographed letter</h3>
+          <input name="pdf" type="file" accept="application/pdf,image/*" aria-label="Scanned or photographed letter (PDF, JPG or PNG)">
+          <p class="hint">A photo should show the whole page, flat and well lit. Use a PDF for a letter of more than one page.</p>
         </div>
         <div class="step src-letter" hidden>
           <h3><span class="n">2</span>Check what each line says</h3>

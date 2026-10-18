@@ -17,7 +17,7 @@ import numpy as np
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
-from PIL import Image
+from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, Field
 from pypdf import PdfReader, PdfWriter
 
@@ -30,7 +30,7 @@ from hwmimic.form.layout import default_prompts
 from hwmimic.form.pdf import make_form_pdf
 from hwmimic.imaging import resize_to_height, trim
 from hwmimic.intake.form_photo import FormNotFound
-from hwmimic.intake.pdf import pdf_page_images
+from hwmimic.intake.pdf import page_images
 from hwmimic.intake.segment import segment_lines
 from hwmimic.layout import (FIT_SQUEEZE, Block, Style, TextBox, chars_per_line, format_address, layout_block,
                             line_width_mm, measured_ratio, wrap_text)
@@ -41,6 +41,7 @@ from hwmimic.web.jobs import Job, JobRunner
 STATIC = Path(__file__).parent / "static"
 ENVELOPES = {"DL": (220.0, 110.0), "C5": (229.0, 162.0), "C6": (162.0, 114.0)}
 SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
+UNREADABLE_LETTER = "Couldn't read that file. Choose a PDF, or a photo or scan saved as JPG or PNG."
 
 
 class Settings(BaseModel):
@@ -609,6 +610,8 @@ def create_app(inline_jobs: bool = False) -> FastAPI:
                 p = profile_from_pdf(slug, name, src, texts, skip, None, _profiles_root(), force)
             except FileExistsError:
                 raise _taken(name)
+            except UnidentifiedImageError:
+                raise HTTPException(422, UNREADABLE_LETTER)
             except (ValueError, OSError) as e:
                 raise HTTPException(422, str(e))
         return {"slug": p.slug, "lines": len(p.lines)}
@@ -620,12 +623,12 @@ def create_app(inline_jobs: bool = False) -> FastAPI:
         with tempfile.TemporaryDirectory() as td:
             src = await _tmp(pdf, Path(td))
             try:
-                pages = pdf_page_images(src)
-            except Exception as e:  # pypdfium2 raises its own error types for damaged or non-PDF files
-                raise HTTPException(422, f"Couldn't read that PDF ({e}).")
+                pages = page_images(src)
+            except Exception:  # pypdfium2 and Pillow raise their own error types for damaged or unknown files
+                raise HTTPException(422, UNREADABLE_LETTER)
         crops = [trim(c.image) for page in pages for c in segment_lines(page)]
         if not crops:
-            raise HTTPException(422, "No lines of handwriting were found in that PDF.")
+            raise HTTPException(422, "No lines of handwriting were found in that letter.")
 
         def run(job: Job) -> dict:
             job.message = "Loading the handwriting reader"

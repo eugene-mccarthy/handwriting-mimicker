@@ -86,7 +86,7 @@ def profile_from_pdf_cmd(slug: str, pdf: Path = typer.Option(...), transcripts: 
                          name: str = typer.Option(...), consent_by: str = typer.Option(None),
                          consent_date: str = typer.Option(None), consent_evidence: Path = _evidence_option(),
                          exclude: str = typer.Option(""), force: bool = _force_option()):
-    """Build a style profile from a scanned letter plus a JSON list of its line texts."""
+    """Build a style profile from a scanned letter (PDF, or a JPG/PNG photo or scan) plus a JSON list of its line texts."""
     texts = json.loads(transcripts.read_text(encoding="utf-8"))
     try:
         skip = [int(v) for v in exclude.split(",") if v.strip()]
