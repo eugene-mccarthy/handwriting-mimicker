@@ -564,3 +564,12 @@ def test_envelope_lines_stay_evenly_spaced(client):
     view = client.post(f"/api/jobs/{r['id']}/render", json={"para_gap": 2}).json()  # a gap would only be for notes
     bottoms = [b[3] for b in view["pages"][0]["line_boxes"]]
     assert len(view["pages"]) == 1 and max(np.diff(bottoms)) - min(np.diff(bottoms)) < 3
+
+
+def test_a_written_piece_carries_on_after_the_studio_restarts(client):
+    jid = _write(client, box_w=100, box_h=30)
+    client.app.state.jobs.jobs.clear()  # what a restart forgets
+    r = client.post(f"/api/jobs/{jid}/render", json={"box_w": 100, "box_h": 30})
+    assert r.status_code == 200 and r.json()["pages"][0]["svg"].startswith("<svg")
+    assert client.get(f"/api/jobs/{jid}").json()["status"] == "done"
+    assert client.get("/api/jobs/..%2F..%2Fx").status_code == 404

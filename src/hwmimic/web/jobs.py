@@ -1,4 +1,5 @@
 """Background jobs for the Studio: one GPU worker, progress polling, results on disk."""
+import re
 import threading
 import time
 import traceback
@@ -68,4 +69,11 @@ class JobRunner:
         return job
 
     def get(self, job_id: str) -> Job | None:
-        return self.jobs.get(job_id)
+        """A job by id. A written piece from before the Studio last restarted is found again from
+        its files, so an open page carries on with it (rendering, takes, export)."""
+        job = self.jobs.get(job_id)
+        if job is None and re.fullmatch(r"[0-9a-f]{12}", job_id) and (self.root / job_id / "takes.npz").exists():
+            job = Job(job_id, "write", status="done", progress=1.0, dir=self.root / job_id)
+            with self._lock:
+                job = self.jobs.setdefault(job_id, job)
+        return job
