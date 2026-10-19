@@ -150,6 +150,7 @@ button.chip:hover { border-color: var(--ink); }
 .step { display: flex; flex-direction: column; gap: .6rem; padding-top: 1rem; border-top: 1px solid var(--line); }
 .step h3 { display: flex; align-items: center; gap: .5rem; }
 .step .n { display: inline-grid; place-items: center; width: 1.5rem; height: 1.5rem; border-radius: 50%; background: var(--ink); color: #fff; font-size: .8rem; }
+.dropping { outline: 2px dashed #3b5bdb; outline-offset: 6px; border-radius: 6px; background: #eef2fd; }
 label.file-pick { position: relative; display: inline-block; justify-self: start; width: max-content; font: inherit; border-radius: 6px; padding: .55rem 1rem; background: #fff; color: var(--ink); border: 1px solid var(--ink); }
 label.file-pick input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; }
 label.file-pick:focus-within { outline: 3px solid #9db0e3; outline-offset: 2px; }

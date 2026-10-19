@@ -85,6 +85,45 @@ const between = ([lo, hi]) => (duration(lo) === duration(hi) ? `about ${duration
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 const slugify = s => s.toLowerCase().normalize("NFKD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "");
 
+// Files can be dropped anywhere on an upload's area, as if chosen with its button. Only
+// files its input accepts are taken (one, unless it takes several); the rest are named.
+const hasFiles = e => [...(e.dataTransfer?.types || [])].includes("Files");
+function dropZone(zone, input) {
+  const takes = f => input.accept.split(",").map(a => a.trim().toLowerCase()).some(a =>
+    a.startsWith(".") ? f.name.toLowerCase().endsWith(a) : a.endsWith("/*") ? f.type.startsWith(a.slice(0, -1)) : f.type === a);
+  let depth = 0;  // dragenter/dragleave fire for every child crossed
+  const off = () => { depth = 0; zone.classList.remove("dropping"); };
+  zone.addEventListener("dragenter", e => { if (hasFiles(e) && !input.disabled) { depth++; zone.classList.add("dropping"); } });
+  zone.addEventListener("dragleave", () => { if (--depth <= 0) off(); });
+  zone.addEventListener("dragover", e => {
+    if (!hasFiles(e) || input.disabled) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+  });
+  zone.addEventListener("drop", e => {
+    if (!hasFiles(e) || input.disabled) return;
+    e.preventDefault();
+    off();
+    const all = [...e.dataTransfer.files], fits = all.filter(takes), ok = input.multiple ? fits : fits.slice(0, 1);
+    const wrong = all.filter(f => !takes(f)).map(f => f.name), extra = fits.slice(ok.length).map(f => f.name);
+    let note = $(".drop-note", zone);
+    if (!note) zone.append(note = Object.assign(document.createElement("p"), { className: "hint warn drop-note" }));
+    note.textContent = [
+      wrong.length ? `${wrong.join(", ")}: ${wrong.length === 1 ? "that kind of file" : "those kinds of file"} can't be used here.` : "",
+      extra.length ? `Only one file can be used here, so ${extra.join(", ")} ${extra.length === 1 ? "was" : "were"} left out.` : "",
+    ].join(" ").trim();
+    note.hidden = !note.textContent;
+    if (!ok.length) return;
+    const dt = new DataTransfer();
+    ok.forEach(f => dt.items.add(f));
+    input.files = dt.files;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+}
+// A file dropped anywhere else would make the browser open it, leaving the page and its work.
+window.addEventListener("dragover", e => { if (hasFiles(e) && !e.defaultPrevented) { e.preventDefault(); e.dataTransfer.dropEffect = "none"; } });
+window.addEventListener("drop", e => { if (hasFiles(e)) e.preventDefault(); });
+
 function button(cls, text, onClick) {
   const b = Object.assign(document.createElement("button"), { type: "button", className: cls, textContent: text });
   b.addEventListener("click", onClick);
@@ -239,9 +278,16 @@ function resetAddForm() {
   af.reset();
   $("#letter-lines").innerHTML = LETTER_LINES;
   letters.length = 0;
+  $(".picked", af).textContent = "";
+  $$(".drop-note", af).forEach(n => { n.hidden = true; });
   syncSource(); syncReplace(); syncLetterPicker();
 }
 $$('input[name="source"]', af).forEach(r => r.addEventListener("change", syncSource));
+dropZone(ae.pdf.closest(".step"), ae.pdf);
+dropZone(ae.image.closest(".step"), ae.image);
+ae.image.addEventListener("change", () => {  // say which photo was dropped: a bare file input is easy to miss
+  $(".picked", ae.image.closest(".step")).textContent = ae.image.files[0] ? `Using ${ae.image.files[0].name}.` : "";
+});
 ae.name.addEventListener("input", () => {
   const remembered = store.get("forms", {})[ae.name.value.trim().toLowerCase()];
   if (remembered && !ae.local_words.value) ae.local_words.value = remembered;
@@ -1037,6 +1083,8 @@ function syncRun() {
 
 mf.elements.mode.addEventListener("change", () => { syncMode(); checkSoon(0, true); });
 mf.elements.recipients.addEventListener("change", () => { merge.speed = null; checkSoon(0, true); });
+dropZone(mf.elements.recipients.closest("label"), mf.elements.recipients);
+dropZone($("#merge-check"), mf.elements.recipients);  // the big empty panel asks for the spreadsheet
 mf.elements.template.addEventListener("input", () => checkSoon());
 $$("input[name=box_w], input[name=size_pt]", mf).forEach(el => el.addEventListener("change", () => checkSoon()));
 syncMode();
