@@ -2,7 +2,7 @@
 import numpy as np
 import pytest
 
-from hwmimic.engine.readback import cer, matches, needs_strict
+from hwmimic.engine.readback import cer, matches, needs_strict, same_words
 
 
 def test_cer():
@@ -48,7 +48,31 @@ def test_lenient_rules():
     assert matches("Thank you for reading my letter.", "Thank you for reading my letter", strict=False)
     assert not matches("Thank you for reading my letter.", "Thank you for (eading my lettter.", strict=False, tolerance=0.05)
     assert not matches("Thank you for reading my letter.", "Thank yo (eadinq my lettxr.", strict=False)
-    assert matches("Thank you for reading my letter.", "Thank you for (eading my lettter.", strict=False)
+    assert matches("Thank you for reading my letter.", "Thank you , for reading my letter .", strict=False)
+
+
+def test_lenient_changed_word_fails_within_tolerance():
+    # Broken letters the recogniser reads as a neighbouring real word: one character off, a wrong word on paper.
+    assert not matches("of the roads after a long winter.", "on the roads after a long winter .", strict=False)
+    assert not matches("If you have questions", "I you have questions", strict=False)
+    assert not matches("I want to see empty", '" want to see empty', strict=False)
+    assert not matches("winter, and I knocked on", "winter, and I h.nocked on", strict=False)
+    assert not matches("safer crossing is a", "safer crossing is is a", strict=False)
+    assert not matches("Thank you for reading my letter.", "Thank you for (eading my lettter.", strict=False)
+
+
+def test_lenient_word_check_ignores_punctuation_case_and_spacing():
+    assert matches("shops filled, buses that", "shops filled . buses that", strict=False)
+    assert matches("the state of the", "the State of the", strict=False)
+    assert same_words("Leigh-on-Sea", "Leigh - on - Sea")
+    assert same_words("we don't stop", "we don ' t stop")
+    assert not same_words("we don't stop", "we don t stop now")
+
+
+def test_lenient_known_recogniser_misreads_pass():
+    # TrOCR reads a clearly written "Ms" as "Mr" in most takes; flagging it would flag every such letter.
+    assert matches("Dear Ms Nakamura,", "Dear Mr Nakamura ,", strict=False)
+    assert not matches("Dear Mr Nakamura,", "Dear Ms Nakamura ,", strict=False)
 
 
 def test_needs_strict():
