@@ -73,6 +73,12 @@ Thank you for taking the time to read my letter.</textarea>
       </div>
       <div class="desk">
         <p class="stale" hidden><span class="why"></span> <button type="button" class="linkish rewrite">Write it again</button></p>
+        <div class="zoombar" role="group" aria-label="Zoom">
+          <button type="button" class="z-out" aria-label="Zoom out" title="Zoom out (Ctrl + scroll)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12"/></svg></button>
+          <output class="z-level" aria-live="polite" title="Size on screen, where 100% is the real size"></output>
+          <button type="button" class="z-in" aria-label="Zoom in" title="Zoom in (Ctrl + scroll)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12M12 6v12"/></svg></button>
+          <button type="button" class="z-fit">Fit page</button>
+        </div>
         <div class="canvas" id="canvas-write">
           <div class="corner" aria-hidden="true">mm</div>
           <div class="ruler h" aria-hidden="true"></div>
@@ -103,7 +109,7 @@ Thank you for taking the time to read my letter.</textarea>
         <section class="side-group" aria-labelledby="look-write-h">
           <div>
             <h2 id="look-write-h">Look</h2>
-            <p class="hint">Changes show straight away. Nothing is written again.</p>
+            <p class="hint">Changes show straight away. A new size needs writing again for the lines to fill the width.</p>
           </div>
           <div class="look stacked" data-look="write"></div>
         </section>
@@ -230,7 +236,7 @@ Thank you for your support.</textarea>
           <label class="option"><input type="radio" name="source" value="form" checked>
             <span><b>A sample sheet</b>Someone copies twelve short lines onto a printed sheet, which takes about ten minutes. This gives the best likeness.</span></label>
           <label class="option"><input type="radio" name="source" value="letter">
-            <span><b>A letter they've already written</b>Upload a scan or photo (PDF, JPG or PNG). Each line is read automatically, and you correct anything it gets wrong.</span></label>
+            <span><b>Letters they've already written</b>Upload scans or photos (PDF, JPG or PNG), as many as you have. Each line is read automatically, and you correct anything it gets wrong.</span></label>
         </fieldset>
 
         <div class="step src-form">
@@ -245,13 +251,14 @@ Thank you for your support.</textarea>
           <p class="hint">The whole page, flat and well lit, with all four corner squares showing.</p>
         </div>
         <div class="step src-letter" hidden>
-          <h3><span class="n">1</span>Choose the scanned or photographed letter</h3>
-          <input name="pdf" type="file" accept="application/pdf,image/*" aria-label="Scanned or photographed letter (PDF, JPG or PNG)">
-          <p class="hint">A photo should show the whole page, flat and well lit. Use a PDF for a letter of more than one page.</p>
+          <h3><span class="n">1</span>Choose the scanned or photographed letters</h3>
+          <label class="button file-pick"><span class="letter-pick">Choose the letter</span>
+            <input name="pdf" type="file" multiple accept="application/pdf,image/*" aria-label="Scanned or photographed letters (PDF, JPG or PNG)"></label>
+          <p class="hint">The more letters in the same hand, the more the font has to learn from: choose several at once, or add them one at a time. A photo should show the whole page, flat and well lit. <span class="letter-count"></span></p>
         </div>
         <div class="step src-letter" hidden>
           <h3><span class="n">2</span>Check what each line says</h3>
-          <div id="letter-lines"><p class="hint">Choose the letter first. Each line of handwriting in it appears here, already read for you to check.</p></div>
+          <div id="letter-lines"><p class="hint">Choose a letter first. Each line of handwriting in it appears here, already read for you to check.</p></div>
         </div>
         <label class="check" id="replace" hidden><input name="force" type="checkbox"> <span></span></label>
         <div class="actions"><button class="primary" type="submit">Make the font</button></div>

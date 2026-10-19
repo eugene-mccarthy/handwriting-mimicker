@@ -20,10 +20,19 @@ def _set_consent(profile: StyleProfile, consent: Consent | None, evidence_src: P
         profile.consent = consent
 
 
-def profile_from_pdf(slug: str, name: str, pdf: Path, texts: list[str], exclude: list[int],
+def letter_lines(scans: Path | list[Path]) -> list:
+    """Every line of handwriting in one or more scanned letters, letter by letter in the order
+    given, each top to bottom. `exclude` and transcripts number lines in this order."""
+    scans = [scans] if isinstance(scans, Path) else scans
+    return [c for scan in scans for page in page_images(scan) for c in segment_lines(page)]
+
+
+def profile_from_pdf(slug: str, name: str, pdf: Path | list[Path], texts: list[str], exclude: list[int],
                      consent: Consent | None, root_dir: Path, overwrite: bool = False,
                      evidence_src: Path | None = None) -> StyleProfile:
-    crops = [c for page in page_images(pdf) for c in segment_lines(page)]
+    """A profile from one or more scanned letters (PDFs or images): more letters, more of the
+    hand's lines for the engine to imitate."""
+    crops = letter_lines(pdf)
     crops = [c for i, c in enumerate(crops) if i not in set(exclude)]
     if len(crops) != len(texts):
         raise ValueError(f"{len(crops)} lines found but {len(texts)} transcripts given")

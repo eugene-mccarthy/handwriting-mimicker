@@ -89,21 +89,24 @@ def width_ratio(metrics: dict) -> float:
     return metrics.get("gen_ratio") or wpc / body * GENERATED_WIDER
 
 
+def chars_for(box_width_mm: float, size_pt: float, ratio: float) -> int:
+    """How many characters of a hand with this width ratio fill the box's width."""
+    return max(8, int(box_width_mm / (ratio * body_mm(size_pt))))
+
+
 def chars_per_line(box_width_mm: float, size_pt: float, metrics: dict) -> int:
     """How many characters of this hand fill the box's width. Lines longer than the engine
     can write in one go are written in pieces (see split_for_engine)."""
-    return max(8, int(box_width_mm / (width_ratio(metrics) * body_mm(size_pt))))
+    return chars_for(box_width_mm, size_pt, width_ratio(metrics))
 
 
 def measured_ratio(lines: list[tuple[np.ndarray, str]]) -> float | None:
     """The width ratio (see width_ratio) of lines actually written: the median over lines
-    long enough to say."""
-    rs = []
-    for img, text in lines:
-        cols = np.flatnonzero(ink_mask(img).any(0))
-        top, bottom = ink_band(img)
-        if len(text) >= 10 and len(cols):
-            rs.append((cols[-1] - cols[0] + 1) / len(text) / max(1, bottom - top))
+    long enough to say, so one line the engine botched doesn't count. Measured as layout
+    measures a line (line_width_mm), so a wrap from it fits as layout will draw it."""
+    style = Style()
+    rs = [line_width_mm(img, style) / len(text) / body_mm(style.size_pt) for img, text in lines if len(text) >= 10]
+    rs = [r for r in rs if r > 0]
     return float(np.median(rs)) if rs else None
 
 

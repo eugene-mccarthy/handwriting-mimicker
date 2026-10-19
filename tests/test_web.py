@@ -377,6 +377,23 @@ def test_letter_can_be_a_photo(client, tmp_path):
     assert bad.status_code == 422 and "JPG or PNG" in bad.json()["detail"]
 
 
+def test_a_font_learns_from_several_letters(client, tmp_path):
+    first = ("Dear Helen, thank you", "for reading my letter", "Best wishes, Jane")
+    second = ("Hello again Helen", "a second letter here")
+    a, b = _letter_pdf(tmp_path, first), _letter_pdf(tmp_path, second, fmt="JPEG")
+    files = [("pdf", ("letter.pdf", a, "application/pdf")), ("pdf", ("letter.jpg", b, "image/jpeg"))]
+    job = client.post("/api/letter/lines", files=files).json()
+    lines = job["result"]["lines"]
+    assert [(l["index"], l["file"]) for l in lines] == [(0, 0), (1, 0), (2, 0), (3, 1), (4, 1)]
+    data = {"name": "Two letters", "transcript": "\n".join([*first, second[1]]), "exclude": "3"}  # skip line 4
+    r = client.post("/api/profiles/from-letter", data=data, files=files)
+    assert r.status_code == 200 and r.json() == {"slug": "two-letters", "lines": 4}, r.text
+    same_name = [("pdf", ("scan.jpg", b, "image/jpeg")), ("pdf", ("scan.jpg", b, "image/jpeg"))]  # two phone photos
+    assert len(client.post("/api/letter/lines", files=same_name).json()["result"]["lines"]) == 4
+    bad = client.post("/api/letter/lines", files=[*files, ("pdf", ("notes.txt", b"hello", "text/plain"))])
+    assert bad.status_code == 422 and bad.json()["detail"].startswith("notes.txt")
+
+
 def test_letter_lines_are_read_for_checking(client, tmp_path):
     r = client.post("/api/letter/lines", files={"pdf": ("letter.pdf", _letter_pdf(tmp_path), "application/pdf")})
     assert r.status_code == 200, r.text
@@ -440,6 +457,52 @@ def test_write_fitted_rewraps_when_hand_is_wider_than_estimated(tmp_path):
     results = write_fitted(gen, p, text, 100, style, seed=0)
     widths = [layout_block([r.image], TextBox(1e6, 1e6), style, 0).content_width() for r in results]
     assert max(widths) <= 100
+
+
+def test_write_fitted_lines_fill_the_box_when_a_hand_varies(tmp_path):
+    # Real hands vary about +-10% in width from line to line and run wider than the font's
+    # estimate, and now and then the engine botches a line at nearly twice the width. Lines
+    # must still fit, and full lines come close to the box's width rather than every line
+    # being cut down to suit the widest one.
+    import random as rnd
+
+    from hwmimic.engine.generator import Generator
+    from hwmimic.layout import Style, TextBox, layout_block
+    from hwmimic.web.app import write_fitted
+
+    class JitteryEngine(FakeEngine):
+        def generate(self, ref_image, ref_text, texts, seed):
+            out = []
+            for t in texts:
+                r = rnd.Random(f"{seed}{t}")
+                f = 1.3 * r.uniform(0.9, 1.1) * (1.9 if r.random() < 0.12 else 1)  # 30% wider than estimated
+                img = Image.new("L", (16 * len(t) + 20, 64), 255)
+                ImageDraw.Draw(img).text((8, 14), t, fill=0, font=ImageFont.load_default(size=28))
+                out.append(np.asarray(img.resize((round(img.width * f), 64))))
+            return out
+
+    class OkReader:
+        def read(self, images):
+            return [""] * len(images)
+
+    p = StyleProfile.create("j", "J", tmp_path)
+    for k in range(3):
+        img = Image.new("L", (400, 64), 255)
+        ImageDraw.Draw(img).text((8, 14), f"reference line {k}", fill=0, font=ImageFont.load_default(size=28))
+        p.add_line(f"reference line {k}", np.asarray(img))
+    p.compute_metrics()
+    gen = Generator(JitteryEngine(), OkReader(), tolerance=1.0)
+    style = Style(size_pt=14, natural=False)
+    text = ("Thank you for taking the time to read my letter. Over the past few months I have knocked on "
+            "thousands of doors across Leigh and spoken with so many of you about the things that matter most "
+            "to you: our high street, our schools, and the state of the roads after a long winter.")
+    fills = []
+    for seed in range(4):
+        results = write_fitted(gen, p, text, 120, style, seed=seed)
+        widths = [layout_block([r.image], TextBox(120, 1e6), style, 0).content_width() for r in results]
+        assert max(widths) <= 120.5
+        fills += [w / 120 for w in widths[:-1]]  # the paragraph's last line is as long as it is
+    assert np.median(fills) >= 0.85 and np.percentile(fills, 10) >= 0.7, sorted(round(f, 2) for f in fills)
 
 
 def test_merge_chunks_keep_csv_order(client, monkeypatch):

@@ -2,7 +2,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from hwmimic.imaging import ink_band
-from hwmimic.layout import (PT_MM, Style, TextBox, body_mm, chars_per_line, engine_chars, format_address,
+from hwmimic.layout import (PT_MM, Style,TextBox, body_mm, chars_per_line, engine_chars, format_address,
                             join_segments, layout_block, normalise_postcode, split_for_engine, wrap_text)
 
 
