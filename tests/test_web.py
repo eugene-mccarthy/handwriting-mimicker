@@ -250,8 +250,10 @@ def test_paper_and_margins_place_the_writing_on_the_page(client):
     assert abs(float(box.width) - 148 * 72 / 25.4) < 1 and abs(float(box.height) - 210 * 72 / 25.4) < 1
     svg = ET.fromstring(client.post(f"/api/jobs/{jid}/export", json={"fmt": "svg", "settings": paper}).text)
     assert svg.get("width") == "148mm"
-    xs = [float(v.split(",")[0]) for v in re.findall(r"[-\d.]+,[-\d.]+", svg[0].get("d"))]
-    assert min(xs) >= 15 - 0.5  # the left margin is kept
+    xs = []  # each outline: a start point, then steps, in hundredths of a millimetre
+    for start, steps in re.findall(r"M(-?\d+) -?\d+l([^z]*)z", svg[0].get("d")):
+        xs += list(int(start) + np.cumsum([0] + [int(v) for v in re.findall(r"-?\d+", steps)[0::2]]))
+    assert min(xs) / 100 >= 15 - 0.5  # the left margin is kept
 
 
 def test_without_paper_the_page_is_the_box(client):

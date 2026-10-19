@@ -13,10 +13,47 @@ from reportlab.pdfgen.canvas import FILL_EVEN_ODD
 from hwmimic.layout import Block
 
 
+SVG_UNIT = 100  # SVG coordinates in hundredths of a millimetre, as whole numbers
+SVG_TOLERANCE = 1.5  # a point this close (in those units) to the line between its neighbours is left out
+
+
+def _thin(q: np.ndarray, tol: float, passes: int = 4) -> np.ndarray:
+    """An outline's points without those lying (within about `tol`) on the straight line between
+    their neighbours: the shape is the same to well under a printer's dot. Each pass leaves out
+    alternate such points, so no two neighbours go at once."""
+    for k in range(passes):
+        if len(q) < 6:
+            break
+        prev, nxt = np.roll(q, 1, 0), np.roll(q, -1, 0)
+        a, b = (q - prev).astype(float), (nxt - prev).astype(float)
+        n = np.hypot(b[:, 0], b[:, 1])
+        off = np.where(n > 0, np.abs(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]) / np.maximum(n, 1e-9), np.hypot(a[:, 0], a[:, 1]))
+        drop = (off <= tol) & (np.arange(len(q)) % 2 == k % 2)
+        q = q[~drop]
+    return q
+
+
+def _num_pairs(steps: np.ndarray) -> str:
+    """Steps as compact SVG numbers: a minus sign separates numbers as well as a space does."""
+    return " ".join(map(str, steps.ravel().tolist())).replace(" -", "-")
+
+
 def to_svg(block: Block, colour: str) -> str:
-    d = " ".join("M" + " L".join(f"{x:.2f},{y:.2f}" for x, y in p) + "Z" for p in block.polygons)
-    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{block.width_mm:g}mm" height="{block.height_mm:g}mm" '
-            f'viewBox="0 0 {block.width_mm:g} {block.height_mm:g}"><path fill="{colour}" fill-rule="evenodd" d="{d}"/></svg>')
+    """The block's outlines as one compact path: each outline's first point, then relative steps."""
+    parts = []
+    for p in block.polygons:
+        if len(p) < 3:
+            continue
+        q = np.round(np.asarray(p) * SVG_UNIT).astype(np.int64)
+        q = q[np.r_[True, np.any(q[1:] != q[:-1], axis=1)]]
+        q = _thin(q, SVG_TOLERANCE) if len(q) > 3 else q
+        if len(q) < 3:
+            continue
+        parts.append(f"M{q[0, 0]} {q[0, 1]}l{_num_pairs(np.diff(q, axis=0))}z")
+    w, h = block.width_mm, block.height_mm
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{w:g}mm" height="{h:g}mm" '
+            f'viewBox="0 0 {round(w * SVG_UNIT)} {round(h * SVG_UNIT)}"><path fill="{colour}" fill-rule="evenodd" '
+            f'd="{"".join(parts)}"/></svg>')
 
 
 def to_png(block: Block, colour: str, dpi: int = 300) -> Image.Image:

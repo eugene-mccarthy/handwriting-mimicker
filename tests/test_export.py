@@ -19,7 +19,7 @@ def test_svg_filled_paths_physical_size():
     svg = to_svg(BLOCK, "#1a2a6c")
     root = ET.fromstring(svg)
     assert root.get("width") == "50mm" and root.get("height") == "40mm"
-    assert root.get("viewBox") == "0 0 50 40"
+    assert root.get("viewBox") == "0 0 5000 4000"  # hundredths of a millimetre
     paths = root.findall("{http://www.w3.org/2000/svg}path")
     assert len(paths) == 1
     assert paths[0].get("fill") == "#1a2a6c" and paths[0].get("fill-rule") == "evenodd"
