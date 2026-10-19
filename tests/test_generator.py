@@ -109,3 +109,18 @@ def test_an_uneven_line_is_written_again_and_the_steadiest_attempt_kept(tmp_path
     (res,) = Generator(FakeEngine(), FakeReader(), max_attempts=3).generate_lines(_profile(tmp_path), [LineRequest("hello there")], seed=1)
     assert res.image is kept[1] and res.attempts == 3 and res.ok and not res.flagged
 
+
+
+def test_a_line_written_small_is_written_again(tmp_path, monkeypatch):
+    import hwmimic.engine.generator as gen
+    bands = iter([(20, 30), (5, 50)])  # the first attempt's letters are a fifth of the hand's usual size
+    monkeypatch.setattr(gen, "ink_band", lambda img: next(bands))
+    p = _profile(tmp_path)
+    p.metrics = {"body64": 50.0}
+    eng = FakeEngine()
+    (res,) = Generator(eng, FakeReader(), max_attempts=3).generate_lines(p, [LineRequest("hello there")], seed=1)
+    assert res.ok and not res.flagged and res.attempts == 2 and len(eng.calls) == 2
+    assert eng.calls[0][0] != eng.calls[1][0]  # written again from another sample
+    monkeypatch.setattr(gen, "ink_band", lambda img: (20, 30))  # no usual size measured: nothing to compare with
+    (res,) = Generator(FakeEngine(), FakeReader()).generate_lines(_profile(tmp_path), [LineRequest("hello there")], seed=1)
+    assert res.attempts == 1

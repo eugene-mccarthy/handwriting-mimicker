@@ -6,12 +6,16 @@ from typing import Callable
 import numpy as np
 
 from hwmimic.engine.readback import cer, matches, needs_strict
-from hwmimic.imaging import size_drift, strip_leading_specks
+from hwmimic.imaging import ink_band, size_drift, strip_leading_specks
 from hwmimic.layout import engine_chars, join_segments, split_for_engine
 from hwmimic.profile import StyleProfile
 
 
 MAX_DRIFT = 1.35  # a line whose biggest word is over this much taller than its typical one is written again
+# A line whose letters come out under this share of the hand's usual size (its samples' at the
+# engine's 64 px) is written again: enlarged to match the rest, its strokes print thin and
+# broken. Lines usually come out at 0.85-1.0 of it; one copied from a cramped sample, 0.5-0.65.
+MIN_SIZE = 0.7
 
 
 @dataclass
@@ -68,6 +72,7 @@ class Generator:
         refs = profile.usable_references(self.min_reference_score)
         if not refs:
             raise ValueError(f"profile '{profile.slug}' has no usable reference lines")
+        usual = profile.metrics.get("body64") or 0.0
         rng = random.Random(seed)
         tried: list[set[str]] = [set() for _ in requests]
         results: list[LineResult | None] = [None] * len(requests)
@@ -102,9 +107,10 @@ class Generator:
                 img, ref_id, s = produced[i]
                 tries[i] = attempt
                 drift = size_drift(img)
-                even = drift <= MAX_DRIFT
-                # Keep the best attempt, not the last: one that reads back and is even beats one that
-                # only reads back, which beats one that doesn't (then the closest reading, the steadiest hand).
+                top, bottom = ink_band(img)
+                even = drift <= MAX_DRIFT and bottom - top >= MIN_SIZE * usual
+                # Keep the best attempt, not the last: one that reads back and is even (and full size) beats
+                # one that only reads back, which beats one that doesn't (then the closest reading, the steadiest hand).
                 mine = (not ok, not even, cer(req.text.lower(), " ".join(read.split()).lower()), drift)
                 if not rank[i] or mine < rank[i]:
                     rank[i] = mine

@@ -4,7 +4,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from hwmimic.imaging import trim
+from hwmimic.imaging import drop_stray_marks, hand_reach, trim
 from hwmimic.intake.form_photo import extract_rows, rectify_form, remove_guides
 from hwmimic.intake.pdf import pdf_page_images
 from hwmimic.intake.segment import segment_lines
@@ -29,13 +29,36 @@ def profile_from_pdf(slug: str, name: str, pdf: Path, texts: list[str], exclude:
     if len(crops) != len(texts):
         raise ValueError(f"{len(crops)} lines found but {len(texts)} transcripts given")
     profile = StyleProfile.create(slug, name, root_dir, overwrite)
-    for crop, text in zip(crops, texts):
-        profile.add_line(text, trim(crop.image))
+    cut = [trim(c.image) for c in crops]
+    reach = hand_reach(cut)
+    for image, text in zip(cut, texts):
+        profile.add_line(text, _cleaned(image, reach), original=image)
     _set_consent(profile, consent, evidence_src)
     profile.compute_metrics()
     profile.set_spacing(measure_spacing(pages, set(exclude)))
     profile.save()
     return profile
+
+
+def _cleaned(image: np.ndarray, reach: tuple[float, float]) -> np.ndarray:
+    clean = drop_stray_marks(image, reach)
+    return image if clean is image else trim(clean)
+
+
+def clean_samples(profile: StyleProfile) -> int:
+    """Wipe other lines' writing from a font's samples and measure the font again. Each sample
+    is cleaned as first cut, so cleaning again changes nothing. Returns how many changed."""
+    first = [profile.original_image(s) for s in profile.lines]
+    reach = hand_reach([img for img, s in zip(first, profile.lines) if not s.excluded])
+    changed = 0
+    for sample, image in zip(profile.lines, first):
+        clean = _cleaned(image, reach)
+        if not np.array_equal(clean, profile.load_image(sample)):
+            profile.replace_image(sample, clean)
+            changed += 1
+    profile.compute_metrics()
+    profile.save()
+    return changed
 
 
 def spacing_from_pdf(profile: StyleProfile, pdf: Path, exclude: list[int] = ()) -> dict:

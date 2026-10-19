@@ -240,3 +240,12 @@ def test_profile_from_form_copies_evidence_and_refuses_overwrite(tmp_path, monke
     assert r.exit_code == 1 and "already exists" in r.output and r.exception.__class__ is SystemExit
     r = runner.invoke(cli.app, _form_args(tmp_path, photo, extra=["--force"]))
     assert r.exit_code == 0, r.output
+
+
+def test_clean_samples_command(tmp_path, monkeypatch):
+    monkeypatch.setenv("HWMIMIC_DATA", str(tmp_path))
+    _profile(tmp_path)
+    r = runner.invoke(cli.app, ["clean-samples"])
+    assert r.exit_code == 0, r.output
+    assert "jane: 0 of 3 samples cleaned; 0 too small to copy from" in r.output
+    assert runner.invoke(cli.app, ["clean-samples", "nope"]).exit_code == 1
