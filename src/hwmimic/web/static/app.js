@@ -304,7 +304,7 @@ function fontCard(p) {
 
 function measureSpacingButton(p, li) {
   const label = p.spacing?.line_spacing === undefined ? "Measure the spacing from a letter" : "Measure the spacing again";
-  const pick = Object.assign(document.createElement("input"), { type: "file", accept: "application/pdf,.pdf", hidden: true });
+  const pick = Object.assign(document.createElement("input"), { type: "file", accept: "application/pdf,.pdf,image/*", hidden: true });
   const b = button("linkish", label, () => pick.click());
   pick.addEventListener("change", async () => {
     if (!pick.files.length) return;
