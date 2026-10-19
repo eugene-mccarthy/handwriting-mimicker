@@ -26,6 +26,7 @@ class LineResult:
     recognized: str
     ok: bool
     flagged: bool
+    para: int = 0  # which paragraph of the text this line belongs to
 
 
 class Generator:

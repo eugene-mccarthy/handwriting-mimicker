@@ -3,7 +3,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from hwmimic.imaging import ink_band
 from hwmimic.layout import (PT_MM, Style, TextBox, body_mm, chars_per_line, engine_chars, format_address,
-                            join_segments, layout_block, normalise_postcode, split_for_engine, wrap_text)
+                            join_segments, layout_block, layout_pages, normalise_postcode, split_for_engine, wrap_text)
 
 
 def _line(text="handwriting line", w=400):
@@ -151,3 +151,68 @@ def test_line_width_estimate_matches_traced_outlines():
         style = Style(size_pt=14, pen=pen, natural=False)
         traced = layout_block([gray], TextBox(1e6, 1e6), style, 0).content_width()
         assert traced * 0.99 <= line_width_mm(gray, style) <= traced * 1.04
+
+
+def _baselines(block):
+    return [b[3] for b in block.line_boxes if b]  # bottoms of the lines' ink: a letter without a tail
+
+
+def test_a_gap_opens_between_paragraphs():
+    lines = [_line("one two"), _line("three four"), _line("five six")]
+    style = Style(size_pt=14, natural=False)
+    even = layout_block(lines, TextBox(150, 100), style, 0, [0, 0, 1])
+    gapped = layout_block(lines, TextBox(150, 100), Style(size_pt=14, natural=False, para_gap=1.0), 0, [0, 0, 1])
+    step = 14 * PT_MM * style.line_spacing
+    a, b = _baselines(even), _baselines(gapped)
+    assert abs((b[1] - b[0]) - (a[1] - a[0])) < 0.5  # same paragraph: unchanged
+    assert abs((b[2] - b[1]) - (a[2] - a[1]) - step) < 0.5  # a new paragraph: one more line's space
+    blank = layout_block(lines, TextBox(150, 100), style, 0, [0, 0, 2])  # a blank paragraph between: one more line
+    assert abs((_baselines(blank)[2] - _baselines(blank)[1]) - (a[2] - a[1]) - step) < 0.5
+
+
+def test_text_flows_onto_more_pages_when_the_box_is_full():
+    lines = [_line(f"line number {k}") for k in range(12)]
+    box = TextBox(150, 60)
+    style = Style(size_pt=14, natural=False)
+    pages = layout_pages(lines, box, style, 0)
+    assert len(pages) > 1
+    placed = [i for p in pages for i, b in enumerate(p.line_boxes) if b]
+    assert sorted(placed) == list(range(12))  # every line on exactly one page, in order
+    assert all(not p.overflow and np.concatenate(p.polygons)[:, 1].max() <= 60 for p in pages)
+    top = [min(b[1] for b in p.line_boxes if b) for p in pages]
+    assert max(top) - min(top) < 1  # each page starts at the top again
+    one = layout_pages(lines, box, style, 0, paginate=False)
+    assert len(one) == 1 and one[0].overflow  # envelopes and mailings stay one block
+
+
+def test_lines_short_of_the_box_are_stretched_but_a_paragraphs_last_line_is_not():
+    short = _line("a few words only here", 700)
+    plain = Style(size_pt=14, natural=False)
+    natural = layout_block([short], TextBox(1000, 30), plain, 0).content_width()
+    box = TextBox(natural * 1.1, 100)  # a line 10% short of the box: well within what stretching can do
+    assert layout_block([short, short], box, plain, 0, [0, 0]).content_width() < box.width_mm - 5
+    fill = Style(size_pt=14, natural=False, fill=True)
+    first, second = layout_block([short, short], box, fill, 0, [0, 0]).line_boxes
+    assert first[2] > box.width_mm - 1 and first[2] <= box.width_mm  # the first reaches the right edge
+    assert second[2] < box.width_mm - 5  # the paragraph's last line is left as written
+    assert layout_block([short], box, fill, 0, [0]).content_width() < box.width_mm - 5
+    assert layout_block([short, short], box, fill, 0).content_width() < box.width_mm - 5  # no paragraphs known
+    far = layout_block([short, short], TextBox(natural * 2, 100), fill, 0, [0, 0]).line_boxes[0]
+    assert natural * 1.04 < far[2] < natural * 2 - 10  # a line far too short is only stretched so far
+
+
+def test_stretching_lengthens_gaps_between_words_not_letters():
+    from hwmimic.layout import word_gaps
+    img = _line("ab cd ef gh", 500)
+    gaps = word_gaps(img, 0.3, ink_band(img)[1] - ink_band(img)[0])
+    assert len(gaps) == 3 and all(b - a > 4 for a, b in gaps)
+
+
+def test_texture_roughens_the_edges_inside_the_box():
+    lines = [_line("rough edges here")]
+    smooth = layout_block(lines, TextBox(150, 30), Style(size_pt=14, natural=False), 0)
+    rough = layout_block(lines, TextBox(150, 30), Style(size_pt=14, natural=False, texture=1.0), 0)
+    assert sum(map(len, rough.polygons)) > sum(map(len, smooth.polygons))
+    assert not rough.overflow and rough.content_width() < 150
+    again = layout_block(lines, TextBox(150, 30), Style(size_pt=14, natural=False, texture=1.0), 0)
+    assert all(np.array_equal(a, b) for a, b in zip(rough.polygons, again.polygons))  # the same each time

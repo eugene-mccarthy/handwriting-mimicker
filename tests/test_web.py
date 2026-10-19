@@ -93,9 +93,9 @@ def test_page_and_scripts_are_rechecked_on_every_load(client):
 def test_write_render_and_export(client):
     jid = _write(client, box_w=100, box_h=30)
     r = client.post(f"/api/jobs/{jid}/render", json={"box_w": 100, "box_h": 30, "pen": 1.0}).json()
-    assert r["flagged"] == 0 and r["svg"].startswith("<svg")
+    assert r["flagged"] == 0 and r["pages"][0]["svg"].startswith("<svg")
     thin = client.post(f"/api/jobs/{jid}/render", json={"box_w": 100, "box_h": 30, "pen": 0.0}).json()
-    assert thin["svg"] != r["svg"]  # pen slider changes the outlines without regenerating
+    assert thin["pages"][0]["svg"] != r["pages"][0]["svg"]  # pen slider changes the outlines without regenerating
     svg = client.post(f"/api/jobs/{jid}/export", json={"fmt": "svg", "settings": {"box_w": 100, "box_h": 30}})
     assert ET.fromstring(svg.text).get("width") == "100mm"
     pdf = client.post(f"/api/jobs/{jid}/export", json={"fmt": "pdf", "settings": {"box_w": 100, "box_h": 30}})
@@ -244,7 +244,7 @@ def test_paper_and_margins_place_the_writing_on_the_page(client):
     view = client.post(f"/api/jobs/{jid}/render", json=paper).json()
     assert view["page"] == {"w": 148, "h": 210, "x": 15, "y": 20}
     moved = client.post(f"/api/jobs/{jid}/render", json={**paper, "margin_t": 40}).json()  # no rewrite needed
-    assert moved["page"]["y"] == 40 and moved["svg"] == view["svg"]
+    assert moved["page"]["y"] == 40 and moved["pages"] == view["pages"]
     pdf = PdfReader(io.BytesIO(client.post(f"/api/jobs/{jid}/export", json={"fmt": "pdf", "settings": paper}).content))
     box = pdf.pages[0].mediabox
     assert abs(float(box.width) - 148 * 72 / 25.4) < 1 and abs(float(box.height) - 210 * 72 / 25.4) < 1
@@ -263,7 +263,7 @@ def test_without_paper_the_page_is_the_box(client):
 def test_render_says_where_each_line_is(client):
     jid = _write(client, text="Dear Helen,\nThank you\nfor reading", box_w=150, box_h=60)
     r = client.post(f"/api/jobs/{jid}/render", json={"box_w": 150, "box_h": 60}).json()
-    boxes = r["line_boxes"]
+    boxes = r["pages"][0]["line_boxes"]
     assert len(boxes) == 3 and all(x0 < x1 and y0 < y1 for x0, y0, x1, y1 in boxes)
     assert boxes[0][1] < boxes[1][1] < boxes[2][1]  # top to bottom, in mm from the box's corner
     assert max(b[3] for b in boxes) <= r["content"]["h"] + 0.05  # content height is rounded to 0.1 mm
@@ -441,3 +441,33 @@ def test_merge_chunks_keep_csv_order(client, monkeypatch):
     assert r["status"] == "done" and r["result"]["pages"] == 5, r
     pdf = PdfReader(io.BytesIO(client.get(f"/api/jobs/{r['id']}/mailing.pdf").content))
     assert len(pdf.pages) == 5
+
+
+def test_paragraphs_get_a_gap_and_long_text_flows_onto_more_pages(client):
+    import zipfile
+    text = "\n".join(f"Paragraph number {k}" for k in range(8))
+    paper = {"box_w": 100, "box_h": 50}
+    jid = _write(client, text=text, **paper)
+    tight = client.post(f"/api/jobs/{jid}/render", json={**paper, "para_gap": 0}).json()
+    loose = client.post(f"/api/jobs/{jid}/render", json={**paper, "para_gap": 1.5}).json()
+    assert [l["para"] for l in loose["lines"]] == list(range(8))
+    assert 1 < len(tight["pages"]) < len(loose["pages"])  # bigger gaps use more paper
+    on_pages = [i for pg in loose["pages"] for i, b in enumerate(pg["line_boxes"]) if b]
+    assert on_pages == list(range(8)) and not loose["overflow"]
+    settings = {**paper, "para_gap": 1.5, "page_w": 100, "page_h": 50}
+    pdf = client.post(f"/api/jobs/{jid}/export", json={"fmt": "pdf", "settings": settings})
+    assert len(PdfReader(io.BytesIO(pdf.content)).pages) == len(loose["pages"])
+    for fmt in ("svg", "png"):
+        z = zipfile.ZipFile(io.BytesIO(client.post(f"/api/jobs/{jid}/export", json={"fmt": fmt, "settings": settings}).content))
+        assert z.namelist() == [f"handwriting-page-{k}.{fmt}" for k in range(1, len(loose["pages"]) + 1)]
+    short = _write(client, text="One line", **paper)  # a single page still downloads as a plain file
+    assert client.post(f"/api/jobs/{short}/export", json={"fmt": "svg", "settings": paper}).content[:4] == b"<svg"
+
+
+def test_envelope_lines_stay_evenly_spaced(client):
+    r = client.post("/api/envelope", json={"profile": "jane", "name_lines": ["Mrs Helen Carter"],
+                                           "street_lines": ["27 Marine Parade", ""], "town": "Leigh-on-Sea",
+                                           "postcode": "ss92na", "envelope": "DL"}).json()
+    view = client.post(f"/api/jobs/{r['id']}/render", json={"para_gap": 2}).json()  # a gap would only be for notes
+    bottoms = [b[3] for b in view["pages"][0]["line_boxes"]]
+    assert len(view["pages"]) == 1 and max(np.diff(bottoms)) - min(np.diff(bottoms)) < 3

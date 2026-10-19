@@ -14,7 +14,7 @@ from hwmimic.layout import Block
 
 
 def to_svg(block: Block, colour: str) -> str:
-    d = " ".join("M" + " L".join(f"{x:.3f},{y:.3f}" for x, y in p) + "Z" for p in block.polygons)
+    d = " ".join("M" + " L".join(f"{x:.2f},{y:.2f}" for x, y in p) + "Z" for p in block.polygons)
     return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{block.width_mm:g}mm" height="{block.height_mm:g}mm" '
             f'viewBox="0 0 {block.width_mm:g} {block.height_mm:g}"><path fill="{colour}" fill-rule="evenodd" d="{d}"/></svg>')
 
@@ -47,6 +47,17 @@ def _draw(c: canvas.Canvas, block: Block, x_mm: float, y_mm: float, page_h_mm: f
             path.lineTo(*pt)
         path.close()
     c.drawPath(path, stroke=0, fill=1, fillMode=FILL_EVEN_ODD)
+
+
+def to_pdf_pages(pages: list[Block], path: Path, page_w_mm: float, page_h_mm: float, colour: str,
+                 x_mm: float = 0.0, y_mm: float = 0.0) -> None:
+    """One PDF page per block, each block placed at the same spot on its page."""
+    c = canvas.Canvas(str(path), pagesize=(page_w_mm * mm, page_h_mm * mm))
+    c.setFillColor(HexColor(colour))
+    for block in pages:
+        _draw(c, block, x_mm, y_mm, page_h_mm)
+        c.showPage()
+    c.save()
 
 
 def to_pdf(placements: list[tuple[Block, float, float]], path: Path, page_w_mm: float, page_h_mm: float,

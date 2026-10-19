@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 import unicodedata
+import zipfile
 from pathlib import Path
 
 import numpy as np
@@ -25,7 +26,7 @@ from hwmimic import cli
 from hwmimic.build import profile_from_form, profile_from_pdf
 from hwmimic.config import data_dir
 from hwmimic.engine.generator import Generator, LineRequest, score_references
-from hwmimic.export import to_pdf, to_png, to_svg
+from hwmimic.export import to_pdf, to_pdf_pages, to_png, to_svg
 from hwmimic.form.layout import default_prompts
 from hwmimic.form.pdf import make_form_pdf
 from hwmimic.imaging import resize_to_height, trim
@@ -33,7 +34,7 @@ from hwmimic.intake.form_photo import FormNotFound
 from hwmimic.intake.pdf import pdf_page_images
 from hwmimic.intake.segment import segment_lines
 from hwmimic.layout import (FIT_SQUEEZE, Block, Style, TextBox, chars_per_line, format_address, layout_block,
-                            line_width_mm, measured_ratio, wrap_text)
+                            layout_pages, line_width_mm, measured_ratio, wrap_paragraphs)
 from hwmimic.profile import StyleProfile
 from hwmimic.web import recipients as rcp
 from hwmimic.web.jobs import Job, JobRunner
@@ -52,6 +53,11 @@ class Settings(BaseModel):
     colour: str = Field("#1f3a8a", pattern=r"^#[0-9a-fA-F]{6}$")
     align: str = Field("left", pattern=r"^(left|centre|right)$")
     natural: bool = True
+    # Space between paragraphs (in lines), whether each line but a paragraph's last is
+    # stretched to the full width, and how rough the pen's edges are.
+    para_gap: float = Field(0.5, ge=0, le=3)
+    fill: bool = True
+    texture: float = Field(0.5, ge=0, le=1)
     seed: int = 0
     # The paper the box sits on, and where (mm from its left and top edges). Without a
     # paper the page is just the box.
@@ -64,7 +70,8 @@ class Settings(BaseModel):
         return TextBox(self.box_w, self.box_h, align=self.align)
 
     def style(self) -> Style:
-        return Style(self.size_pt, self.spacing, self.pen, self.colour, self.natural)
+        return Style(self.size_pt, self.spacing, self.pen, self.colour, self.natural, self.para_gap, self.fill,
+                     self.texture)
 
 
 class WriteRequest(BaseModel):
@@ -138,13 +145,16 @@ def write_fitted_many(gen: Generator, profile: StyleProfile, texts: list[str], b
     out: list = [None] * len(texts)
     todo = list(range(len(texts)))
     for attempt in range(3):
-        reqs, owner = [], []
+        reqs, owner, paras = [], [], []
         for i in todo:
-            for t in wrap_text(texts[i], max_chars[i]):
+            for para, t in wrap_paragraphs(texts[i], max_chars[i]):
                 if t:
                     reqs.append(LineRequest(t))
                     owner.append(i)
+                    paras.append(para)
         results = gen.generate_lines(profile, reqs, seed + attempt) if reqs else []
+        for r, para in zip(results, paras):
+            r.para = para
         still = []
         for i in todo:
             mine = [r for r, o in zip(results, owner) if o == i]
@@ -236,10 +246,11 @@ def create_app(inline_jobs: bool = False) -> FastAPI:
         return [t[line["take"]] for t, line in zip(takes, meta["lines"])], meta
 
     def _fit_page(s: Settings, page: dict) -> Settings:
-        """Envelope jobs always lay out in the envelope's address area, left-aligned."""
+        """Envelope jobs always lay out in the envelope's address area, left-aligned, one line to a
+        paragraph: no gaps between lines, none stretched."""
         if "envelope" in page:
             _, _, _, _, bw, bh = envelope_box(page["envelope"])
-            return s.model_copy(update={"box_w": bw, "box_h": bh, "align": "left"})
+            return s.model_copy(update={"box_w": bw, "box_h": bh, "align": "left", "para_gap": 0, "fill": False})
         return s
 
     def _page(s: Settings, page: dict) -> dict:
@@ -248,22 +259,29 @@ def create_app(inline_jobs: bool = False) -> FastAPI:
             return page
         return {"w": s.page_w or s.box_w, "h": s.page_h or s.box_h, "x": s.margin_l, "y": s.margin_t}
 
+    def _blocks(imgs: list[np.ndarray], meta: dict, s: Settings) -> list[Block]:
+        """The piece laid out: a note flows over as many pages as it needs, an envelope is one block."""
+        paras = [l.get("para", 0) for l in meta["lines"]]
+        return layout_pages(imgs, s.box(), s.style(), s.seed, paras, paginate="envelope" not in meta["page"])
+
     def _preview(job: Job, s: Settings) -> dict:
         imgs, meta = _load_lines(job)
         page = _page(s, meta["page"])
         s = _fit_page(s, meta["page"])
-        block = layout_block(imgs, s.box(), s.style(), s.seed)
-        return {"svg": to_svg(block, s.colour), "overflow": block.overflow, "lines": meta["lines"],
+        blocks = _blocks(imgs, meta, s)
+        last = blocks[-1]
+        return {"overflow": any(b.overflow for b in blocks), "lines": meta["lines"],
                 "flagged": sum(l["flagged"] for l in meta["lines"]), "page": page,
-                "box": {"w": s.box_w, "h": s.box_h}, "line_boxes": block.line_boxes,
-                "content": {"w": round(block.content_width(), 1), "h": round(block.content_height(), 1)}}
+                "box": {"w": s.box_w, "h": s.box_h},
+                "pages": [{"svg": to_svg(b, s.colour), "line_boxes": b.line_boxes} for b in blocks],
+                "content": {"w": round(max(b.content_width() for b in blocks), 1), "h": round(last.content_height(), 1)}}
 
     def _generate(job: Job, profile: StyleProfile, text: str, s: Settings, page: dict) -> dict:
         job.message = "Loading the handwriting model (first run takes a minute)"
         engine, reader = engine_reader()
         job.message = "Writing and checking each line"
         results = write_fitted(Generator(engine, reader), profile, text, s.box_w, s.style(), s.seed)
-        lines = [{"text": r.text, "take": 0, "takes": [_take(r)], **_take(r)} for r in results]
+        lines = [{"text": r.text, "para": r.para, "take": 0, "takes": [_take(r)], **_take(r)} for r in results]
         meta = {"profile": profile.slug, "lines": lines, "page": page}
         _save_takes(job, [[r.image] for r in results], meta)
         return _preview(job, s)
@@ -380,21 +398,38 @@ def create_app(inline_jobs: bool = False) -> FastAPI:
                                      "Regenerate, or tick 'Export anyway'.")
         page = _page(req.settings, meta["page"])
         s = _fit_page(req.settings, meta["page"])
-        block = layout_block(imgs, s.box(), s.style(), s.seed)
+        blocks = _blocks(imgs, meta, s)
         name = f"handwriting-{job_id}.{req.fmt}"
-        if "envelope" not in page:  # SVG and PNG of a note are the whole paper too, margins kept
-            flat = Block([p + [page["x"], page["y"]] for p in block.polygons], page["w"], page["h"], block.overflow)
-        else:
-            flat = block  # an envelope's SVG/PNG is just the address, to place on a design
-        if req.fmt == "svg":
-            return Response(to_svg(flat, s.colour), media_type="image/svg+xml",
-                            headers={"Content-Disposition": f'attachment; filename="{name}"'})
         out = job.dir / name
-        if req.fmt == "png":
-            to_png(flat, s.colour).save(out, dpi=(300, 300))
-            return FileResponse(out, media_type="image/png", filename=name)
-        to_pdf([(block, page.get("x", 0), page.get("y", 0))], out, page["w"], page["h"], s.colour)
-        return FileResponse(out, media_type="application/pdf", filename=name)
+        if req.fmt == "pdf":  # one PDF page per page of writing
+            if len(blocks) == 1:
+                to_pdf([(blocks[0], page.get("x", 0), page.get("y", 0))], out, page["w"], page["h"], s.colour)
+            else:
+                to_pdf_pages(blocks, out, page["w"], page["h"], s.colour, page["x"], page["y"])
+            return FileResponse(out, media_type="application/pdf", filename=name)
+        if "envelope" not in page:  # SVG and PNG of a note are the whole paper too, margins kept
+            flats = [Block([p + [page["x"], page["y"]] for p in b.polygons], page["w"], page["h"], b.overflow)
+                     for b in blocks]
+        else:
+            flats = blocks  # an envelope's SVG/PNG is just the address, to place on a design
+        if req.fmt == "svg":
+            files = [(f"handwriting-page-{k}.svg", to_svg(f, s.colour).encode()) for k, f in enumerate(flats, 1)]
+            media = "image/svg+xml"
+        else:
+            files = []
+            for k, f in enumerate(flats, 1):
+                buf = io.BytesIO()
+                to_png(f, s.colour).save(buf, format="PNG", dpi=(300, 300))
+                files.append((f"handwriting-page-{k}.png", buf.getvalue()))
+            media = "image/png"
+        if len(files) == 1:
+            return Response(files[0][1], media_type=media, headers={"Content-Disposition": f'attachment; filename="{name}"'})
+        zipped = io.BytesIO()  # a page each, numbered, in one download
+        with zipfile.ZipFile(zipped, "w", zipfile.ZIP_DEFLATED) as z:
+            for fname, data in files:
+                z.writestr(fname, data)
+        return Response(zipped.getvalue(), media_type="application/zip",
+                        headers={"Content-Disposition": f'attachment; filename="handwriting-{job_id}-{req.fmt}.zip"'})
 
     @app.delete("/api/jobs/{job_id}")
     def delete_job(job_id: str):
@@ -468,6 +503,7 @@ def create_app(inline_jobs: bool = False) -> FastAPI:
             page_w, page_h, bx, by, bw, bh = envelope_box(mode)
             box = TextBox(bw, bh)
         page = {"w": page_w, "h": page_h, "x": bx, "y": by, **({} if mode == "letter" else {"envelope": mode})}
+        style = s.style() if mode == "letter" else _fit_page(s, page).style()  # an address is a line to a paragraph
         writer, manifest, done_pages, flagged_rows, previews = PdfWriter(), [], 0, [], []
         started, stopped = time.time(), False
         written: dict[int, list] = {}
@@ -485,7 +521,7 @@ def create_app(inline_jobs: bool = False) -> FastAPI:
                 chunk = list(range(i, min(i + MERGE_CHUNK, len(rows))))
                 job.message = f"Writing pieces {chunk[0] + 1}-{chunk[-1] + 1} of {len(rows)}"
                 texts = [rcp.piece_text(mode, template, mapping, rows[k], headers) for k in chunk]
-                written = dict(zip(chunk, write_fitted_many(gen, p, texts, box.width_mm, s.style(),
+                written = dict(zip(chunk, write_fitted_many(gen, p, texts, box.width_mm, style,
                                                              s.seed * 100003 + i)))
             results = written[i]
             flagged = [r for r in results if r.flagged]
@@ -493,7 +529,7 @@ def create_app(inline_jobs: bool = False) -> FastAPI:
             if flagged:
                 flagged_rows.append({"row": i + 1, "lines": [f"{r.text} -> {r.recognized}" for r in flagged]})
             if not flagged or allow_flagged:
-                block = layout_block([r.image for r in results], box, s.style(), s.seed + i)
+                block = layout_block([r.image for r in results], box, style, s.seed + i, [r.para for r in results])
                 with tempfile.TemporaryDirectory() as td:
                     one = Path(td) / "p.pdf"
                     to_pdf([(block, bx, by)], one, page_w, page_h, s.colour)
