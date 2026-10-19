@@ -121,7 +121,8 @@ function lookTools({ size = 14, sizeRange = [8, 36], spacing = true, spacingClas
       `<div class="slide">${ICON.thin}<input name="pen" type="range" min="0" max="1" step="0.05" value="0.5" aria-label="Pen thickness">${ICON.thick}</div>`),
     tool("Texture", `<output data-for="texture" data-show="rough"></output>`,
       `<div class="slide">${ICON.smooth}<input name="texture" type="range" min="0" max="1" step="0.05" value="0.5" aria-label="Roughness of the pen's edges">${ICON.rough}</div>`),
-    spacing ? tool("Line spacing", `<output data-for="spacing" data-show="x"></output>`,
+    spacing ? tool("Line spacing", `<output data-for="spacing" data-show="x"></output>
+      <button type="button" class="linkish own-spacing" hidden title="Back to the line and paragraph spacing measured from this font's letter">font's own</button>`,
       `<div class="slide">${ICON.tight}<input name="spacing" type="range" min="1" max="3" step="0.1" value="1.6" aria-label="Line spacing">${ICON.loose}</div>`, spacingClass) : "",
     paragraphs ? tool("Gap between paragraphs", `<output data-for="para_gap" data-show="gap"></output>`,
       `<div class="slide">${ICON.tight}<input name="para_gap" type="range" min="0" max="3" step="0.1" value="0.5" aria-label="Gap between paragraphs, in lines">${ICON.loose}</div>`, spacingClass) : "",
@@ -186,13 +187,48 @@ async function loadProfiles(select) {
   const pick = [...sel.options].find(o => o.value === keep && !o.disabled) || [...sel.options].find(o => !o.disabled);
   if (pick) sel.value = pick.value;
   sel.disabled = !ready().length;
+  if (profile() && store.get("spacing.font") !== profile()) applyFontSpacing(); else syncOwnSpacing();
   renderFonts(); syncBanner(); syncReplace(); markStale(); syncRun();
 }
 function useFont(slug) {
   $("#profile").value = slug; store.set("profile", slug);
+  applyFontSpacing();
   renderFonts(); markStale(); checkSoon();
 }
 $("#profile").addEventListener("change", () => useFont(profile()));
+
+// Each font starts at its writer's own line spacing and paragraph gap, measured from their
+// letter; a font without one starts at the usual spacing. Moving the sliders afterwards is
+// remembered as usual until the font is changed.
+const USUAL_SPACING = { spacing: 1.6, para_gap: 0.5 };
+const fontOf = slug => state.profiles.find(p => p.slug === slug);
+function fontSpacing(slug) {
+  const own = fontOf(slug)?.spacing || {};
+  return { spacing: own.line_spacing ?? USUAL_SPACING.spacing, para_gap: own.para_gap ?? USUAL_SPACING.para_gap };
+}
+function applyFontSpacing() {
+  const want = fontSpacing(profile());
+  for (const form of [wf, mf]) {
+    for (const [n, v] of Object.entries(want)) {
+      const el = form.elements[n];
+      if (!el || Number(el.value) === v) continue;
+      el.value = v;
+      el.dispatchEvent(new Event("input", { bubbles: true }));  // the readout, and a fresh layout
+    }
+    form.dispatchEvent(new Event("change"));  // remembered for next time
+  }
+  store.set("spacing.font", profile());
+  syncOwnSpacing();
+}
+function syncOwnSpacing() {
+  const own = Object.keys(fontOf(profile())?.spacing || {}).length > 0, want = fontSpacing(profile());
+  for (const form of [wf, mf]) {
+    const b = $(".own-spacing", form);
+    if (b) b.hidden = !own || Object.entries(want).every(([n, v]) => !form.elements[n] || Number(form.elements[n].value) === v);
+  }
+}
+document.addEventListener("click", e => { if (e.target.closest(".own-spacing")) applyFontSpacing(); });
+document.addEventListener("input", e => { if (["spacing", "para_gap"].includes(e.target.name)) syncOwnSpacing(); });
 
 // ---------- fonts ----------
 function renderFonts() {
@@ -210,15 +246,39 @@ function fontCard(p) {
   li.innerHTML = `<div class="person-head"><strong></strong>${p.slug === profile() ? `<span class="badge ok">In use</span>`
       : p.ready ? "" : `<span class="badge warn">Not usable yet</span>`}</div>
     ${p.sample_line ? `<img alt="" src="/api/profiles/${p.slug}/lines/${p.sample_line}.png">` : ""}
-    <p class="meta lines"></p><div class="actions"></div><p class="msg" role="status"></p>`;
+    <p class="meta lines"></p><p class="meta spacing"></p><div class="actions"></div><p class="msg" role="status"></p>`;
   $("strong", li).textContent = p.name;
   $(".lines", li).textContent = !p.lines ? "No sample lines, so this font can't write yet."
     : p.scored ? `${p.lines} sample lines, ${p.usable} of them good to copy from.`
     : `${p.lines} sample lines, not checked yet. Checking finds the lines that copy best and takes a few minutes.`;
+  const own = p.spacing || {};
+  $(".spacing", li).textContent = own.line_spacing === undefined
+    ? "Spacing: the usual, as no letter of theirs has been measured."
+    : `Spacing from their letter: lines ${SHOW.x(own.line_spacing)}, ${own.para_gap === undefined
+      ? "no paragraph gap shown" : own.para_gap === 0 ? "no gap between paragraphs" : `${SHOW.gap(own.para_gap)} between paragraphs`}.`;
   const acts = $(".actions", li);
   if (p.ready && p.slug !== profile()) acts.append(button("ghost", "Use this font", () => { useFont(p.slug); showTab("write"); }));
   if (p.lines) acts.append(checkLinesButton(p, li));
+  acts.append(measureSpacingButton(p, li));
   return li;
+}
+
+function measureSpacingButton(p, li) {
+  const label = p.spacing?.line_spacing === undefined ? "Measure the spacing from a letter" : "Measure the spacing again";
+  const pick = Object.assign(document.createElement("input"), { type: "file", accept: "application/pdf,.pdf", hidden: true });
+  const b = button("linkish", label, () => pick.click());
+  pick.addEventListener("change", async () => {
+    if (!pick.files.length) return;
+    b.disabled = true; b.textContent = "Measuring…";
+    const fd = new FormData(); fd.set("pdf", pick.files[0]);
+    try {
+      await api(`/api/profiles/${p.slug}/spacing`, { method: "POST", body: fd });
+      await loadProfiles();
+      if (p.slug === profile()) applyFontSpacing();
+    } catch (e) { b.disabled = false; b.textContent = label; say(li, e.message, true); }
+  });
+  li.append(pick);
+  return b;
 }
 
 function checkLinesButton(p, li) {

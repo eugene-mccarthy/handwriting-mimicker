@@ -79,7 +79,17 @@ class StyleProfile:
                 wpc.append((xs[-1] - xs[0] + 1) / len(s.text))
             top, bottom = ink_band(g)
             body.append(bottom - top)
-        self.metrics = {"wpc64": float(np.median(wpc)) if wpc else 0.0, "body64": float(np.median(body)) if body else 0.0}
+        self.metrics = {**self.metrics, "wpc64": float(np.median(wpc)) if wpc else 0.0,
+                        "body64": float(np.median(body)) if body else 0.0}
+
+    def spacing(self) -> dict:
+        """The writer's own line spacing and paragraph gap, where a letter showed them."""
+        return {k: self.metrics[k] for k in ("line_spacing", "para_gap") if k in self.metrics}
+
+    def set_spacing(self, measured: dict) -> None:
+        for k in ("line_spacing", "para_gap"):
+            self.metrics.pop(k, None)
+        self.metrics.update(measured)
 
     def save(self) -> None:
         d = {"slug": self.slug, "name": self.name, "lines": [asdict(s) for s in self.lines],
