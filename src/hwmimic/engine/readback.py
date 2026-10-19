@@ -58,12 +58,30 @@ def _strict_key(s: str) -> str:
     return re.sub(r"\s+", "", s).upper().translate(_CONFUSABLE)
 
 
+# (written, read) word pairs where TrOCR's language model overrides a clearly written word.
+_MISREADS = {("ms", "mr")}
+
+
+def _words(s: str) -> list[str]:
+    """Lower-cased words, punctuation dropped; apostrophes join ("don ' t" -> "dont")."""
+    s = re.sub(r"\s*['’]\s*", "", s.lower())
+    return re.sub(r"[^\w\s]", " ", s).split()
+
+
+def same_words(target: str, read: str) -> bool:
+    t, r = _words(target), _words(read)
+    return len(t) == len(r) and all(a == b or (a, b) in _MISREADS for a, b in zip(t, r))
+
+
 def matches(target: str, read: str, strict: bool, tolerance: float = 0.10) -> bool:
+    """Lenient lines must be within `tolerance` CER *and* read as the same words: a broken
+    letter usually reads as a neighbouring real word ("o: the roads" -> "on the roads"),
+    one character off but a wrong word on paper."""
     target, read = _tidy(target), _tidy(read)
     if strict:
         return _strict_key(target) == _strict_key(_strip_edges(target, read))
     norm = lambda s: " ".join(s.split()).lower()  # noqa: E731
-    return cer(norm(target), norm(read)) <= tolerance
+    return cer(norm(target), norm(read)) <= tolerance and same_words(target, read)
 
 
 def _frame(gray: np.ndarray) -> np.ndarray:
