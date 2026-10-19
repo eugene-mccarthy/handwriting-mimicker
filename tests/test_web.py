@@ -587,3 +587,12 @@ def test_one_word_is_written_again_and_a_line_can_be_given_new_text(client):
     line = client.post(f"/api/jobs/{jid}/render", json={"box_w": 180, "box_h": 40}).json()["lines"][0]
     assert line["text"] == "Dear Mary, thanks" and len(line["takes"]) == 1 and not line["flagged"]
     assert client.post(f"/api/jobs/{jid}/lines/0/text", json={"text": "   "}).status_code == 422
+
+
+def test_written_pieces_are_listed_to_open_again(client):
+    from hwmimic.web.app import piece_text
+    jid = _write(client, "Dear Helen,\n\nThank you for reading", box_w=180, box_h=60)
+    (p,) = client.get("/api/pieces").json()
+    assert p["id"] == jid and p["profile"] == "jane" and p["text"] == "Dear Helen,\n\nThank you for reading"
+    lines = [{"text": "Dear Helen,", "para": 0}, {"text": "Thank you", "para": 2}, {"text": "for reading", "para": 2}]
+    assert piece_text(lines) == "Dear Helen,\n\nThank you for reading"  # a piece saved without its text

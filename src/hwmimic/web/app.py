@@ -209,6 +209,15 @@ def write_fitted_many(gen: Generator, profile: StyleProfile, texts: list[str], b
     return out
 
 
+def piece_text(lines: list[dict]) -> str:
+    """A written piece's text, from its lines (for pieces saved before the text itself was):
+    the lines of a paragraph joined up, paragraphs on lines of their own, blank lines kept."""
+    paras: dict[int, list[str]] = {}
+    for line in lines:
+        paras.setdefault(line.get("para", 0), []).append(line["text"])
+    return "\n".join(" ".join(paras.get(k, [])) for k in range(max(paras) + 1)) if paras else ""
+
+
 def learn_width(profile: StyleProfile, written: list) -> None:
     """Fold what this hand just wrote into its width ratio, so the next wrap fits first time."""
     seen = measured_ratio(written)
@@ -321,9 +330,27 @@ def create_app(inline_jobs: bool = False) -> FastAPI:
         job.message = "Writing and checking each line"
         results = write_fitted(Generator(engine, reader), profile, text, s.box_w, s.style(), s.seed)
         lines = [{"text": r.text, "para": r.para, "take": 0, "takes": [_take(r)], **_take(r)} for r in results]
-        meta = {"profile": profile.slug, "lines": lines, "page": page}
+        meta = {"profile": profile.slug, "lines": lines, "page": page, "text": text}
         _save_takes(job, [[r.image] for r in results], meta)
         return _preview(job, s)
+
+    @app.get("/api/pieces")
+    def pieces():
+        """The written notes saved on this computer, newest first, to open again after the page
+        was closed or reloaded: their takes and picks are all on disk."""
+        out = []
+        dirs = [d for d in jobs.root.glob("*") if (d / "takes.npz").exists() and (d / "meta.json").exists()]
+        for d in sorted(dirs, key=lambda d: (d / "meta.json").stat().st_mtime, reverse=True)[:40]:
+            try:
+                meta = json.loads((d / "meta.json").read_text())
+            except (OSError, ValueError):
+                continue
+            if "envelope" in meta.get("page", {}) or not meta.get("lines"):
+                continue
+            out.append({"id": d.name, "profile": meta.get("profile"), "text": meta.get("text") or piece_text(meta["lines"]),
+                        "lines": len(meta["lines"]), "flagged": sum(bool(l.get("flagged")) for l in meta["lines"]),
+                        "saved": time.strftime("%d %b %H:%M", time.localtime((d / "meta.json").stat().st_mtime))})
+        return out
 
     @app.post("/api/write")
     def write(req: WriteRequest):

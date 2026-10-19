@@ -288,6 +288,13 @@ fieldset.paper, fieldset.margins { display: flex; flex-direction: column; gap: .
 .takebar .tb-verdict.bad { color: #fdba8c; }
 .takebar .tb-new { background: #fff; color: #15171c; font-weight: 700; padding: 0 .8rem; }
 .takebar .tb-new:hover:not(:disabled) { background: #e8edf7; }
+.saved summary { cursor: pointer; font-weight: 600; }
+.saved-list { list-style: none; margin: .4rem 0 0; padding: 0; display: grid; gap: .3rem; max-height: 18rem; overflow: auto; }
+.saved-list button { width: 100%; text-align: left; font: inherit; padding: .45rem .6rem; border: 1px solid var(--line, #d7dbe3);
+  border-radius: 8px; background: #fff; cursor: pointer; display: grid; gap: .1rem; }
+.saved-list button:hover { border-color: #9aa3b5; }
+.saved-list .first { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.saved-list .about { font-size: .8rem; color: var(--muted, #667); }
 .takebar .tb-edit { padding: 0 .6rem; gap: .35rem; }
 .takebar .tb-words, .takebar .tb-text { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: .25rem; }
 .takebar .tb-text[hidden], .takebar .tb-words[hidden] { display: none; }

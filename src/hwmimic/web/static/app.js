@@ -583,6 +583,7 @@ async function runWrite(kind, how = "write") {
     });
     const piece = done.result?.piece || job.id;  // a new take keeps the piece's own id
     state[kind] = { job: piece, sig };
+    if (kind === "write") store.set("piece.write", piece);
     const data = await (await postJSON(`/api/jobs/${piece}/render`, settingsFrom(k.form))).json();
     if (kind === "write") showPiece(data, how === "retry");
     else { renderResult(kind, data, how === "retry"); showSvg(kind, data); }
@@ -1369,6 +1370,54 @@ async function resumeMerge() {
   } catch { store.drop("mergeJob"); }
 }
 
+// ---------- saved notes: open one again, with its takes and picks, after the page was reloaded ----------
+const savedBox = $(".saved", wf);
+async function savedPieces() { return (await api("/api/pieces")).json(); }
+
+async function openPiece(p) {
+  const font = state.profiles.find(f => f.slug === p.profile && f.ready);
+  if (font) { $("#profile").value = font.slug; store.set("profile", font.slug); renderFonts(); }
+  wf.elements.text.value = p.text;
+  state.write = { job: p.id, sig: kinds.write.sig() };
+  store.set("piece.write", p.id);
+  lines.sel = -1;
+  await render("write");
+  $(".again", wf).hidden = false;
+  markStale();
+}
+
+async function listSaved() {
+  const ul = $(".saved-list", savedBox);
+  ul.innerHTML = `<li class="hint">Looking…</li>`;
+  try {
+    const all = await savedPieces();
+    ul.replaceChildren(...all.map(p => {
+      const li = document.createElement("li"), font = state.profiles.find(f => f.slug === p.profile);
+      const b = button("", "", async () => {
+        try { await openPiece(p); savedBox.open = false; } catch (e) { say(kinds.write.result, e.message, true); }
+      });
+      b.innerHTML = `<span class="first"></span><span class="about"></span>`;
+      $(".first", b).textContent = p.text.split("\n").find(t => t.trim()) || "(empty)";
+      $(".about", b).textContent = `${p.saved} · ${font ? font.name : p.profile} · ${plural(p.lines, "line")}`
+        + (p.flagged ? ` · ${p.flagged} to check` : "") + (state.write?.job === p.id ? " · open now" : "");
+      li.append(b);
+      return li;
+    }));
+    if (!all.length) ul.innerHTML = `<li class="hint">Nothing written yet.</li>`;
+  } catch (e) { ul.innerHTML = ""; say(kinds.write.result, e.message, true); }
+}
+savedBox.addEventListener("toggle", () => { if (savedBox.open) listSaved(); });
+
+// After a reload, open the note that was open before.
+async function reopenLast() {
+  const id = store.get("piece.write", null);
+  if (!id || state.write) return;
+  try {
+    const p = (await savedPieces()).find(x => x.id === id);
+    if (p) await openPiece(p);
+  } catch {}
+}
+
 // ---------- start ----------
 syncSource();
 (async () => {
@@ -1380,4 +1429,5 @@ syncSource();
   const asked = location.hash.slice(1);
   showTab($(`.tab[data-tab="${asked}"]`) ? asked : ready().length ? "write" : "fonts");
   resumeMerge();
+  reopenLast();
 })();
