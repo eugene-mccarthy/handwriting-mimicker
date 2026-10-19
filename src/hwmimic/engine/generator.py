@@ -6,7 +6,7 @@ from typing import Callable
 import numpy as np
 
 from hwmimic.engine.readback import cer, matches, needs_strict
-from hwmimic.imaging import ink_band, size_drift, strip_leading_specks
+from hwmimic.imaging import drop_leading_speck, ink_band, size_drift, strip_leading_specks
 from hwmimic.layout import engine_chars, join_segments, split_for_engine
 from hwmimic.profile import StyleProfile
 
@@ -95,6 +95,8 @@ class Generator:
                 if len(images) != len(idxs):
                     raise RuntimeError(f"engine returned {len(images)} images for {len(idxs)} texts")
                 for i, img in zip(idxs, images):
+                    if requests[i].text[:1].isalnum():  # a mark before the first letter isn't wanted
+                        img = drop_leading_speck(img)
                     tried[i].add(ref.id)
                     produced[i] = (strip_leading_specks(img), ref.id, s)
             order = sorted(produced)

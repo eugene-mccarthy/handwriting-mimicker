@@ -73,6 +73,12 @@ Thank you for taking the time to read my letter.</textarea>
       </div>
       <div class="desk">
         <p class="stale" hidden><span class="why"></span> <button type="button" class="linkish rewrite">Write it again</button></p>
+        <div class="zoombar" role="group" aria-label="Zoom">
+          <button type="button" class="z-out" aria-label="Zoom out" title="Zoom out (Ctrl + scroll)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12"/></svg></button>
+          <output class="z-level" aria-live="polite" title="Size on screen, where 100% is the real size"></output>
+          <button type="button" class="z-in" aria-label="Zoom in" title="Zoom in (Ctrl + scroll)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12M12 6v12"/></svg></button>
+          <button type="button" class="z-fit">Fit page</button>
+        </div>
         <div class="canvas" id="canvas-write">
           <div class="corner" aria-hidden="true">mm</div>
           <div class="ruler h" aria-hidden="true"></div>
@@ -103,7 +109,7 @@ Thank you for taking the time to read my letter.</textarea>
         <section class="side-group" aria-labelledby="look-write-h">
           <div>
             <h2 id="look-write-h">Look</h2>
-            <p class="hint">Changes show straight away. Nothing is written again.</p>
+            <p class="hint">Changes show straight away. A new size needs writing again for the lines to fill the width.</p>
           </div>
           <div class="look stacked" data-look="write"></div>
         </section>
@@ -177,7 +183,7 @@ Thank you for taking the time to read my letter.</textarea>
           </select>
         </label>
         <label>Recipients spreadsheet (CSV)<input name="recipients" type="file" accept=".csv,text/csv"></label>
-        <p class="hint">In Excel, choose File, Save As, then "CSV". Keep the header row. Presorted files stay in walk order.</p>
+        <p class="hint">Choose it, or drop it here. In Excel, choose File, Save As, then "CSV". Keep the header row. Presorted files stay in walk order.</p>
         <div id="mapping" class="mapping" hidden></div>
       </div>
       <div class="group note-only" hidden>
@@ -210,7 +216,7 @@ Thank you for your support.</textarea>
     <div class="desk">
       <div class="sheet slim" id="merge-status" hidden></div>
       <div class="sheet slim" id="merge-check">
-        <p class="empty">Choose a spreadsheet of recipients. You'll see exactly what will be written, and any problems, before anything is produced.</p>
+        <p class="empty">Choose a spreadsheet of recipients, or drop it here. You'll see exactly what will be written, and any problems, before anything is produced.</p>
       </div>
     </div>
   </section>
@@ -230,7 +236,7 @@ Thank you for your support.</textarea>
           <label class="option"><input type="radio" name="source" value="form" checked>
             <span><b>A sample sheet</b>Someone copies twelve short lines onto a printed sheet, which takes about ten minutes. This gives the best likeness.</span></label>
           <label class="option"><input type="radio" name="source" value="letter">
-            <span><b>A letter they've already written</b>Upload a scan (PDF). Each line is read automatically, and you correct anything it gets wrong.</span></label>
+            <span><b>Letters they've already written</b>Upload scans or photos (PDF, JPG or PNG), as many as you have. Each line is read automatically, and you correct anything it gets wrong.</span></label>
         </fieldset>
 
         <div class="step src-form">
@@ -242,15 +248,17 @@ Thank you for your support.</textarea>
         <div class="step src-form">
           <h3><span class="n">2</span>Photograph or scan the filled-in sheet</h3>
           <input name="image" type="file" accept="image/*" aria-label="Photo or scan of the filled-in sheet">
-          <p class="hint">The whole page, flat and well lit, with all four corner squares showing.</p>
+          <p class="hint">Choose it, or drop it here. The whole page, flat and well lit, with all four corner squares showing. <span class="picked"></span></p>
         </div>
         <div class="step src-letter" hidden>
-          <h3><span class="n">1</span>Choose the scanned letter</h3>
-          <input name="pdf" type="file" accept="application/pdf" aria-label="Scanned letter (PDF)">
+          <h3><span class="n">1</span>Choose the scanned or photographed letters</h3>
+          <label class="button file-pick"><span class="letter-pick">Choose the letter</span>
+            <input name="pdf" type="file" multiple accept="application/pdf,image/*" aria-label="Scanned or photographed letters (PDF, JPG or PNG)"></label>
+          <p class="hint">The more letters in the same hand, the more the font has to learn from: choose or drop several at once, or add them one at a time. A photo should show the whole page, flat and well lit. <span class="letter-count"></span></p>
         </div>
         <div class="step src-letter" hidden>
           <h3><span class="n">2</span>Check what each line says</h3>
-          <div id="letter-lines"><p class="hint">Choose the letter first. Each line of handwriting in it appears here, already read for you to check.</p></div>
+          <div id="letter-lines"><p class="hint">Choose a letter first. Each line of handwriting in it appears here, already read for you to check.</p></div>
         </div>
         <label class="check" id="replace" hidden><input name="force" type="checkbox"> <span></span></label>
         <div class="actions"><button class="primary" type="submit">Make the font</button></div>

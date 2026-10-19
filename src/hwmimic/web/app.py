@@ -18,7 +18,7 @@ import numpy as np
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
-from PIL import Image
+from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, Field
 from pypdf import PdfReader, PdfWriter
 
@@ -31,10 +31,10 @@ from hwmimic.form.layout import default_prompts
 from hwmimic.form.pdf import make_form_pdf
 from hwmimic.imaging import resize_to_height, trim
 from hwmimic.intake.form_photo import FormNotFound
-from hwmimic.intake.pdf import pdf_page_images
+from hwmimic.intake.pdf import page_images
 from hwmimic.intake.segment import segment_lines
-from hwmimic.layout import (FIT_SQUEEZE, Block, Style, TextBox, chars_per_line, format_address, layout_block,
-                            layout_pages, line_width_mm, measured_ratio, wrap_paragraphs)
+from hwmimic.layout import (FIT_SQUEEZE, Block, Style, TextBox, chars_for, chars_per_line, format_address,
+                            layout_block, layout_pages, line_width_mm, measured_ratio, wrap_paragraphs)
 from hwmimic.profile import StyleProfile
 from hwmimic.web import recipients as rcp
 from hwmimic.web.jobs import Job, JobRunner
@@ -42,6 +42,7 @@ from hwmimic.web.jobs import Job, JobRunner
 STATIC = Path(__file__).parent / "static"
 ENVELOPES = {"DL": (220.0, 110.0), "C5": (229.0, 162.0), "C6": (162.0, 114.0)}
 SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
+UNREADABLE_LETTER = "Couldn't read that file. Choose a PDF, or a photo or scan saved as JPG or PNG."
 
 
 class Settings(BaseModel):
@@ -137,12 +138,25 @@ def write_fitted(gen: Generator, profile: StyleProfile, text: str, box_w: float,
 
 def write_fitted_many(gen: Generator, profile: StyleProfile, texts: list[str], box_w: float, style: Style,
                       seed: int):
-    """Wrap, write and check several texts in shared GPU batches. Any text whose hand comes
-    out more than a touch wider than estimated (layout narrows a line by up to FIT_SQUEEZE)
-    is re-wrapped to the measured width and written again (at most twice more); texts that
-    fitted are kept."""
+    """Wrap, write and check several texts in shared GPU batches, so every line fits the box
+    (layout narrows one a touch over, up to FIT_SQUEEZE) and full lines come close to its width.
+    A few stray lines past the box are usually ones the engine botched, at up to twice the
+    width: those are written again on their own (keeping the narrower take) before the hand
+    is judged by them. A text whose lines then still run past the box, because the hand writes
+    clearly wider than it was wrapped for, is re-wrapped at the width its lines came out (their
+    median) and written again, at most twice; never to suit its single widest line."""
     max_chars = [chars_per_line(box_w, style.size_pt, profile.metrics)] * len(texts)
     out: list = [None] * len(texts)
+    too_wide = lambda r: line_width_mm(r.image, style) > box_w * FIT_SQUEEZE  # noqa: E731
+
+    def retake(which: list[tuple[int, int]], s: int) -> None:
+        again = gen.generate_lines(profile, [LineRequest(out[i][k].text) for i, k in which], s)
+        for (i, k), r in zip(which, again):
+            old = out[i][k]
+            r.para = old.para  # a retake stays in its line's paragraph
+            if line_width_mm(r.image, style) < line_width_mm(old.image, style) and (old.flagged or not r.flagged):
+                out[i][k] = r
+
     todo = list(range(len(texts)))
     for attempt in range(3):
         reqs, owner, paras = [], [], []
@@ -155,17 +169,36 @@ def write_fitted_many(gen: Generator, profile: StyleProfile, texts: list[str], b
         results = gen.generate_lines(profile, reqs, seed + attempt) if reqs else []
         for r, para in zip(results, paras):
             r.para = para
+        stray = []
+        for i in todo:
+            out[i] = [r for r, o in zip(results, owner) if o == i]
+            wide = [k for k, r in enumerate(out[i]) if too_wide(r)]
+            if 2 * len(wide) <= len(out[i]):  # most lines too wide is the hand, not the engine
+                stray += [(i, k) for k in wide]
+        if stray:
+            retake(stray, seed + 10 + attempt)
         still = []
         for i in todo:
-            mine = [r for r, o in zip(results, owner) if o == i]
-            widest = max((line_width_mm(r.image, style) for r in mine), default=0.0)
-            out[i] = mine
-            if widest > box_w * FIT_SQUEEZE and max_chars[i] > 8 and attempt < 2:  # a little over is narrowed
-                max_chars[i] = max(8, int(max_chars[i] * box_w * FIT_SQUEEZE / widest))
+            mine = out[i]
+            if attempt == 2 or not any(too_wide(r) for r in mine):
+                continue
+            seen = measured_ratio([(r.image, r.text) for r in mine])
+            if seen:
+                fewer = chars_for(box_w, style.size_pt, seen)
+            else:  # lines too short to measure the hand by: go by the widest
+                widest = max(line_width_mm(r.image, style) for r in mine)
+                fewer = max(8, int(max_chars[i] * box_w * FIT_SQUEEZE / widest))
+            if fewer * FIT_SQUEEZE < max_chars[i]:  # wider than layout's narrowing absorbs
+                max_chars[i] = fewer
                 still.append(i)
         todo = still
         if not todo:
             break
+    for attempt in range(2):
+        wide = [(i, k) for i, rs in enumerate(out) for k, r in enumerate(rs or []) if too_wide(r)]
+        if not wide:
+            break
+        retake(wide, seed + 20 + attempt)
     learn_width(profile, [(r.image, r.text) for rs in out if rs for r in rs])
     return out
 
@@ -630,9 +663,19 @@ def create_app(inline_jobs: bool = False) -> FastAPI:
                 raise HTTPException(422, str(e))
         return {"slug": p.slug, "lines": len(p.lines)}
 
+    async def _tmp_each(uploads: list[UploadFile], d: Path) -> list[Path]:
+        """Each upload in a folder of its own: two phone photos can share a name."""
+        paths = []
+        for k, upload in enumerate(uploads):
+            (d / str(k)).mkdir()
+            paths.append(await _tmp(upload, d / str(k)))
+        return paths
+
     @app.post("/api/profiles/from-letter")
     async def from_letter(name: str = Form(...), transcript: str = Form(...), slug: str = Form(""),
-                          exclude: str = Form(""), force: bool = Form(False), pdf: UploadFile = File(...)):
+                          exclude: str = Form(""), force: bool = Form(False), pdf: list[UploadFile] = File(...)):
+        """A font from one or more letters; transcript and exclude number their lines in the
+        order the letters are sent, as /api/letter/lines does."""
         slug = _new_id(slug, name)
         texts = [t.strip() for t in transcript.splitlines() if t.strip()]
         try:
@@ -640,11 +683,13 @@ def create_app(inline_jobs: bool = False) -> FastAPI:
         except ValueError:
             raise HTTPException(400, "Lines to skip must be numbers, e.g. 31 32 33.")
         with tempfile.TemporaryDirectory() as td:
-            src = await _tmp(pdf, Path(td))
+            scans = await _tmp_each(pdf, Path(td))
             try:
-                p = profile_from_pdf(slug, name, src, texts, skip, None, _profiles_root(), force)
+                p = profile_from_pdf(slug, name, scans, texts, skip, None, _profiles_root(), force)
             except FileExistsError:
                 raise _taken(name)
+            except UnidentifiedImageError:
+                raise HTTPException(422, UNREADABLE_LETTER)
             except (ValueError, OSError) as e:
                 raise HTTPException(422, str(e))
         return {"slug": p.slug, "lines": len(p.lines)}
@@ -664,18 +709,22 @@ def create_app(inline_jobs: bool = False) -> FastAPI:
         return measured
 
     @app.post("/api/letter/lines")
-    async def letter_lines(pdf: UploadFile = File(...)):
-        """Find the handwritten lines in a scanned letter (numbered as the font builder numbers them),
-        then read each one so the user only has to correct the reading."""
+    async def letter_lines(pdf: list[UploadFile] = File(...)):
+        """Find the handwritten lines in one or more scanned letters (numbered within each letter,
+        as the font builder numbers them), then read each one so the user only has to correct
+        the reading."""
+        crops, files = [], []
         with tempfile.TemporaryDirectory() as td:
-            src = await _tmp(pdf, Path(td))
-            try:
-                pages = pdf_page_images(src)
-            except Exception as e:  # pypdfium2 raises its own error types for damaged or non-PDF files
-                raise HTTPException(422, f"Couldn't read that PDF ({e}).")
-        crops = [trim(c.image) for page in pages for c in segment_lines(page)]
-        if not crops:
-            raise HTTPException(422, "No lines of handwriting were found in that PDF.")
+            for k, (upload, src) in enumerate(zip(pdf, await _tmp_each(pdf, Path(td)))):
+                try:
+                    pages = page_images(src)
+                except Exception:  # pypdfium2 and Pillow raise their own error types for damaged or unknown files
+                    raise HTTPException(422, f"{upload.filename}: {UNREADABLE_LETTER}")
+                found = [trim(c.image) for page in pages for c in segment_lines(page)]
+                if not found:
+                    raise HTTPException(422, f"No lines of handwriting were found in {upload.filename}.")
+                crops += found
+                files += [k] * len(found)
 
         def run(job: Job) -> dict:
             job.message = "Loading the handwriting reader"
@@ -686,10 +735,11 @@ def create_app(inline_jobs: bool = False) -> FastAPI:
                 guesses += read.read(crops[k:k + 8])
                 job.progress = len(guesses) / len(crops)
             lines = []
-            for i, (crop, guess) in enumerate(zip(crops, guesses)):
+            for i, (crop, guess, k) in enumerate(zip(crops, guesses, files)):
                 buf = io.BytesIO()
                 Image.fromarray(resize_to_height(crop, 40)).save(buf, format="PNG")
-                lines.append({"index": i, "guess": " ".join(guess.split()),
+                guess = re.sub(r"\s+(?=[.,;:!?])", "", " ".join(guess.split()))  # the reader writes "Helen ,"
+                lines.append({"index": i, "file": k, "guess": guess,
                               "image": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()})
             return {"lines": lines}
 

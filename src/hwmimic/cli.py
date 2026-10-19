@@ -82,11 +82,13 @@ def form(name: str = typer.Option(...), out: Path = typer.Option(...), local_wor
 
 
 @app.command("profile-from-pdf")
-def profile_from_pdf_cmd(slug: str, pdf: Path = typer.Option(...), transcripts: Path = typer.Option(...),
+def profile_from_pdf_cmd(slug: str, pdf: list[Path] = typer.Option(..., help="A scanned letter; repeat for more letters."),
+                         transcripts: Path = typer.Option(...),
                          name: str = typer.Option(...), consent_by: str = typer.Option(None),
                          consent_date: str = typer.Option(None), consent_evidence: Path = _evidence_option(),
                          exclude: str = typer.Option(""), force: bool = _force_option()):
-    """Build a style profile from a scanned letter plus a JSON list of its line texts."""
+    """Build a style profile from one or more scanned letters (PDF, or a JPG/PNG photo or scan) plus a
+    JSON list of their line texts, letter by letter in the order given."""
     texts = json.loads(transcripts.read_text(encoding="utf-8"))
     try:
         skip = [int(v) for v in exclude.split(",") if v.strip()]

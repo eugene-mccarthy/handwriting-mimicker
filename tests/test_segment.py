@@ -3,7 +3,7 @@ import pytest
 from PIL import Image, ImageDraw, ImageFont
 
 from hwmimic.config import PROJECT_ROOT
-from hwmimic.intake.pdf import pdf_page_images
+from hwmimic.intake.pdf import page_images, pdf_page_images
 from hwmimic.intake.segment import segment_lines
 
 
@@ -23,6 +23,33 @@ def test_segments_synthetic_lines_in_order():
     assert tops == sorted(tops)
     for c in crops:
         assert c.image.dtype == np.uint8 and (c.image < 170).sum() > 400
+
+
+@pytest.mark.parametrize("fmt,suffix", [("PDF", ".pdf"), ("JPEG", ".jpg"), ("PNG", ".png")])
+def test_letter_pages_read_from_pdf_or_image(tmp_path, fmt, suffix):
+    path = tmp_path / f"letter{suffix}"
+    Image.fromarray(_synthetic_page(4)).save(path, fmt)
+    pages = page_images(path)
+    assert len(pages) == 1 and pages[0].dtype == np.uint8 and pages[0].ndim == 2
+    assert len(segment_lines(pages[0])) == 4
+
+
+def test_phone_photo_is_turned_upright(tmp_path):
+    # Phones store the picture sideways and record the rotation in EXIF; lines must still run across the page.
+    sideways = Image.fromarray(_synthetic_page(4)).rotate(90, expand=True)
+    exif = Image.Exif()
+    exif[0x0112] = 6  # Orientation: rotate 90° clockwise to view
+    path = tmp_path / "photo.jpg"
+    sideways.convert("RGB").save(path, "JPEG", exif=exif)
+    (page,) = page_images(path)
+    assert page.shape == (900, 1200)
+    assert len(segment_lines(page)) == 4
+
+
+def test_pdf_detected_by_content_not_name(tmp_path):
+    path = tmp_path / "upload"  # browsers can send a file with no extension
+    Image.fromarray(_synthetic_page(2)).save(path, "PDF")
+    assert len(page_images(path)) == 1
 
 
 @pytest.mark.parametrize("pdf,counts", [

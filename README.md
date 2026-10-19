@@ -29,7 +29,7 @@ Profile commands can optionally record consent with `--consent-by`, `--consent-d
 `write` accepts `--out` ending in `.svg`, `.png` or `.pdf`.
 
 ### Building a profile from an existing letter
-If you already have a scanned letter in the writer's hand, build the profile from it with `profile-from-pdf`. Supply a JSON file holding a list of the line texts, in reading order:
+If you already have a scanned letter in the writer's hand, build the profile from it with `profile-from-pdf`. `--pdf` also accepts a JPG or PNG photo or scan of a single page. Give `--pdf` more than once to build one profile from several letters: more lines in the hand give the engine more to imitate. The JSON then lists every letter's lines, letter by letter in the same order, and `--exclude` counts lines the same way. Supply a JSON file holding a list of the line texts, in reading order:
 
     uv run hwmimic profile-from-pdf jane --pdf jane_letter.pdf --transcripts jane_lines.json --name "Jane Doe"
 

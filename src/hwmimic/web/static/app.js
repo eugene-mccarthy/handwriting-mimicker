@@ -87,6 +87,45 @@ const between = ([lo, hi]) => (duration(lo) === duration(hi) ? `about ${duration
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 const slugify = s => s.toLowerCase().normalize("NFKD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "");
 
+// Files can be dropped anywhere on an upload's area, as if chosen with its button. Only
+// files its input accepts are taken (one, unless it takes several); the rest are named.
+const hasFiles = e => [...(e.dataTransfer?.types || [])].includes("Files");
+function dropZone(zone, input) {
+  const takes = f => input.accept.split(",").map(a => a.trim().toLowerCase()).some(a =>
+    a.startsWith(".") ? f.name.toLowerCase().endsWith(a) : a.endsWith("/*") ? f.type.startsWith(a.slice(0, -1)) : f.type === a);
+  let depth = 0;  // dragenter/dragleave fire for every child crossed
+  const off = () => { depth = 0; zone.classList.remove("dropping"); };
+  zone.addEventListener("dragenter", e => { if (hasFiles(e) && !input.disabled) { depth++; zone.classList.add("dropping"); } });
+  zone.addEventListener("dragleave", () => { if (--depth <= 0) off(); });
+  zone.addEventListener("dragover", e => {
+    if (!hasFiles(e) || input.disabled) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+  });
+  zone.addEventListener("drop", e => {
+    if (!hasFiles(e) || input.disabled) return;
+    e.preventDefault();
+    off();
+    const all = [...e.dataTransfer.files], fits = all.filter(takes), ok = input.multiple ? fits : fits.slice(0, 1);
+    const wrong = all.filter(f => !takes(f)).map(f => f.name), extra = fits.slice(ok.length).map(f => f.name);
+    let note = $(".drop-note", zone);
+    if (!note) zone.append(note = Object.assign(document.createElement("p"), { className: "hint warn drop-note" }));
+    note.textContent = [
+      wrong.length ? `${wrong.join(", ")}: ${wrong.length === 1 ? "that kind of file" : "those kinds of file"} can't be used here.` : "",
+      extra.length ? `Only one file can be used here, so ${extra.join(", ")} ${extra.length === 1 ? "was" : "were"} left out.` : "",
+    ].join(" ").trim();
+    note.hidden = !note.textContent;
+    if (!ok.length) return;
+    const dt = new DataTransfer();
+    ok.forEach(f => dt.items.add(f));
+    input.files = dt.files;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+}
+// A file dropped anywhere else would make the browser open it, leaving the page and its work.
+window.addEventListener("dragover", e => { if (hasFiles(e) && !e.defaultPrevented) { e.preventDefault(); e.dataTransfer.dropEffect = "none"; } });
+window.addEventListener("drop", e => { if (hasFiles(e)) e.preventDefault(); });
+
 function button(cls, text, onClick) {
   const b = Object.assign(document.createElement("button"), { type: "button", className: cls, textContent: text });
   b.addEventListener("click", onClick);
@@ -311,9 +350,17 @@ function syncReplace() {
 function resetAddForm() {
   af.reset();
   $("#letter-lines").innerHTML = LETTER_LINES;
-  syncSource(); syncReplace();
+  letters.length = 0;
+  $(".picked", af).textContent = "";
+  $$(".drop-note", af).forEach(n => { n.hidden = true; });
+  syncSource(); syncReplace(); syncLetterPicker();
 }
 $$('input[name="source"]', af).forEach(r => r.addEventListener("change", syncSource));
+dropZone(ae.pdf.closest(".step"), ae.pdf);
+dropZone(ae.image.closest(".step"), ae.image);
+ae.image.addEventListener("change", () => {  // say which photo was dropped: a bare file input is easy to miss
+  $(".picked", ae.image.closest(".step")).textContent = ae.image.files[0] ? `Using ${ae.image.files[0].name}.` : "";
+});
 ae.name.addEventListener("input", () => {
   const remembered = store.get("forms", {})[ae.name.value.trim().toLowerCase()];
   if (remembered && !ae.local_words.value) ae.local_words.value = remembered;
@@ -333,48 +380,77 @@ $("#download-form").addEventListener("click", async () => {
   } catch (e) { say(af, e.message, true); }
 });
 
+// A font can learn from several letters: each one chosen is read and listed under its own name,
+// and they're sent in that order, which is how the server numbers their lines.
+const letters = [];  // the File of each letter listed, in order; null once removed
 ae.pdf.addEventListener("change", async () => {
-  const box = $("#letter-lines"), file = ae.pdf.files[0];
-  if (!file) return;
-  box.innerHTML = `<p class="status" role="status">Finding the lines of handwriting…</p><div class="bar"><i></i></div>`;
-  const fd = new FormData(); fd.set("pdf", file);
+  const box = $("#letter-lines"), added = [...ae.pdf.files];
+  ae.pdf.value = "";  // so the same file can be chosen again, and "Add another" starts afresh
+  if (!added.length) return;
+  if (!$(".letters", box)) {
+    box.innerHTML = `<p class="hint">Check every reading against its picture and correct any mistakes: the font learns from these, so they must match exactly. Tick Skip for anything that isn't handwriting, like a printed letterhead or a signature.</p>
+      <div class="letters"></div>
+      <div class="reading" role="status"></div>
+      <details class="paste"><summary>Or paste the letters' text instead</summary>
+        <textarea rows="6" aria-label="The letters' text, one line per row"></textarea>
+        <button type="button" class="ghost">Fill in the lines</button><p class="msg"></p></details>`;
+    $(".paste button", box).addEventListener("click", pasteLetterText);
+  }
+  const reading = $(".reading", box);
+  reading.innerHTML = `<p class="status">Finding the lines of handwriting…</p><div class="bar"><i></i></div>`;
+  ae.pdf.disabled = true;
+  const fd = new FormData();
+  added.forEach(f => fd.append("pdf", f));
   try {
     const job = await (await api("/api/letter/lines", { method: "POST", body: fd })).json();
     const done = await poll(job.id, j => {
-      $(".status", box).textContent = j.status === "queued" ? "Waiting for the writer to finish another job…" : j.message || "Reading the letter…";
-      $(".bar i", box).style.width = `${Math.round(j.progress * 100)}%`;
+      $(".status", reading).textContent = j.status === "queued" ? "Waiting for the writer to finish another job…" : j.message || "Reading the letter…";
+      $(".bar i", reading).style.width = `${Math.round(j.progress * 100)}%`;
     });
-    showLetterLines(done.result.lines);
-  } catch (e) { box.innerHTML = `<p class="warn"></p>`; $(".warn", box).textContent = e.message; }
+    reading.innerHTML = "";
+    added.forEach((f, k) => showLetter(f, done.result.lines.filter(l => l.file === k)));
+  } catch (e) { reading.innerHTML = `<p class="warn"></p>`; $(".warn", reading).textContent = e.message; }
+  finally { ae.pdf.disabled = false; syncLetterPicker(); }
 });
 
-function showLetterLines(lines) {
-  const box = $("#letter-lines");
-  box.innerHTML = `<p class="hint">Found ${plural(lines.length, "line")} and read each one. Check every reading against its picture and correct any mistakes: the font learns from these, so they must match exactly. Tick Skip for anything that isn't handwriting, like a printed letterhead or a signature.</p>
-    <ol class="letter-lines"></ol>
-    <details class="paste"><summary>Or paste the letter's text instead</summary>
-      <textarea rows="6" aria-label="The letter's text, one line per row"></textarea>
-      <button type="button" class="ghost">Fill in the lines</button><p class="msg"></p></details>`;
-  const ol = $("ol", box);
-  for (const l of lines) {
+function syncLetterPicker() {
+  const n = letters.filter(Boolean).length;
+  $(".letter-pick", af).textContent = n ? "Add another letter" : "Choose the letter";
+  $(".letter-count", af).textContent = n > 1 ? `${n} letters, ${plural($$("#letter-lines li").length, "line")} in all.` : "";
+}
+
+function showLetter(file, lines) {
+  const n = letters.push(file) - 1;
+  const sec = Object.assign(document.createElement("section"), { className: "letter" });
+  sec.dataset.n = n;
+  sec.innerHTML = `<h4><span class="name"></span> <span class="hint"></span>
+    <button type="button" class="linkish remove">Remove</button></h4><ol class="letter-lines"></ol>`;
+  $(".name", sec).textContent = file.name;
+  $(".hint", sec).textContent = plural(lines.length, "line");
+  $(".remove", sec).addEventListener("click", () => { letters[n] = null; sec.remove(); syncLetterPicker(); });
+  const ol = $("ol", sec);
+  lines.forEach((l, i) => {
     const li = document.createElement("li");
-    li.dataset.index = l.index;
-    li.innerHTML = `<img alt=""><input type="text" aria-label="What line ${l.index + 1} says"><label class="check"><input type="checkbox"> Skip</label>`;
+    li.innerHTML = `<img alt=""><input type="text"><label class="check"><input type="checkbox"> Skip</label>`;
     $("img", li).src = l.image;
     const text = $("input[type=text]", li);
+    text.setAttribute("aria-label", `What line ${i + 1} of ${file.name} says`);
     text.value = l.guess;
     text.placeholder = l.guess ? "" : "Couldn't read this line: type what it says";
     text.addEventListener("input", () => li.classList.add("corrected"), { once: true });
     $("input[type=checkbox]", li).addEventListener("change", e => { li.classList.toggle("skipped", e.target.checked); });
     ol.append(li);
-  }
-  $(".paste button", box).addEventListener("click", () => {
-    const texts = $(".paste textarea", box).value.split("\n").map(t => t.trim()).filter(Boolean);
-    const inputs = $$("li:not(.skipped) input[type=text]", ol);
-    inputs.forEach((inp, i) => { if (texts[i] !== undefined) inp.value = texts[i]; });
-    say($(".paste", box), texts.length === inputs.length ? "Filled in. Check each line matches its picture."
-      : `You pasted ${plural(texts.length, "line")} for ${plural(inputs.length, "line")} of handwriting, so check they line up.`, texts.length !== inputs.length);
   });
+  $("#letter-lines .letters").append(sec);
+}
+
+function pasteLetterText() {
+  const box = $("#letter-lines");
+  const texts = $(".paste textarea", box).value.split("\n").map(t => t.trim()).filter(Boolean);
+  const inputs = $$("li:not(.skipped) input[type=text]", box);
+  inputs.forEach((inp, i) => { if (texts[i] !== undefined) inp.value = texts[i]; });
+  say($(".paste", box), texts.length === inputs.length ? "Filled in. Check each line matches its picture."
+    : `You pasted ${plural(texts.length, "line")} for ${plural(inputs.length, "line")} of handwriting, so check they line up.`, texts.length !== inputs.length);
 }
 
 af.addEventListener("submit", async e => {
@@ -384,13 +460,24 @@ af.addEventListener("submit", async e => {
   fd.set("name", name); fd.set("slug", slugify(name));
   fd.set("force", ae.force.checked ? "true" : "false");
   if (letter) {
-    const rows = $$("#letter-lines li");
-    if (!ae.pdf.files.length || !rows.length) return say(af, "Choose the scanned letter (PDF), then check what each line says.", true);
-    const blank = rows.find(li => !li.classList.contains("skipped") && !$("input[type=text]", li).value.trim());
-    if (blank) { $("input[type=text]", blank).focus(); return say(af, `Type what line ${Number(blank.dataset.index) + 1} says, or tick Skip.`, true); }
-    fd.set("pdf", ae.pdf.files[0]);
-    fd.set("transcript", rows.filter(li => !li.classList.contains("skipped")).map(li => $("input[type=text]", li).value.trim()).join("\n"));
-    fd.set("exclude", rows.filter(li => li.classList.contains("skipped")).map(li => li.dataset.index).join(" "));
+    const secs = $$("#letter-lines section.letter");
+    if (!secs.length) return say(af, "Choose the scanned or photographed letter, then check what each line says.", true);
+    const texts = [], skip = [];
+    let at = 0;  // lines are numbered across the letters, in the order they're sent
+    for (const sec of secs) {
+      fd.append("pdf", letters[sec.dataset.n]);
+      for (const [i, li] of $$("li", sec).entries()) {
+        const text = $("input[type=text]", li);
+        if (li.classList.contains("skipped")) skip.push(at + i);
+        else if (!text.value.trim()) {
+          text.focus();
+          return say(af, `Type what line ${i + 1} of ${letters[sec.dataset.n].name} says, or tick Skip.`, true);
+        } else texts.push(text.value.trim());
+      }
+      at += $$("li", sec).length;
+    }
+    fd.set("transcript", texts.join("\n"));
+    fd.set("exclude", skip.join(" "));
   } else {
     if (!ae.image.files.length) return say(af, "Choose the photo or scan of the filled-in sample sheet.", true);
     fd.set("image", ae.image.files[0]);
@@ -414,8 +501,9 @@ const kinds = {
   write: {
     form: wf, sheet: $("#sheet-write"), result: $("#result-write"), file: "handwriting",
     start: () => postJSON("/api/write", { profile: profile(), text: wf.elements.text.value, settings: settingsFrom(wf) }),
-    sig: () => [profile(), wf.elements.text.value, wf.elements.box_w.value],
-    why: [FONT_CHANGED, "You've changed the text since this was written.", "The writing area is a different width now (paper or margins), so the text needs wrapping again."],
+    sig: () => [profile(), wf.elements.text.value, wf.elements.box_w.value, wf.elements.size_pt.value],
+    why: [FONT_CHANGED, "You've changed the text since this was written.", "The writing area is a different width now (paper or margins), so the text needs wrapping again.",
+      "The writing is a different size now, so the lines no longer fill the width: write it again to wrap the text to the new size."],
   },
   env: {
     form: ef, sheet: $("#sheet-env"), result: $("#result-env"), file: "envelope",
@@ -622,7 +710,9 @@ wf.elements.margins_same.addEventListener("change", () => {
 syncArea();
 
 // Zoom so the page fits comfortably; only re-zoom when it no longer fits or has become tiny.
+// A zoom the user chose stays until they press Fit page.
 function fitScale(force = false) {
+  if (canvas.zoomed) return;
   const stage = $(".stage", cv), availW = stage.clientWidth - OFF - 56;
   if (availW <= 0) return;
   const { w, h } = pageSize(), availH = Math.max(260, window.innerHeight * 0.65), s = canvas.scale;
@@ -648,10 +738,50 @@ function setPages(pages) {
   fitScale(); drawCanvas();
 }
 
+// Zoom levels as a share of the real size on screen (CSS pixels are 96 to the inch).
+const PX_MM = 96 / 25.4, ZOOMS = [0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1, 1.25, 1.5, 2, 3, 4, 5];
+const zoombar = $(".zoombar", wf), desk = cv.closest(".desk");
+
+// Zoom to `scale` px per mm, keeping the page point under (x, y) on screen where it was.
+function zoomTo(scale, x, y) {
+  const page = kinds.write.sheet, before = page.getBoundingClientRect(), s0 = canvas.scale;
+  if (x === undefined) { const d = desk.getBoundingClientRect(); x = d.left + d.width / 2; y = d.top + d.height / 2; }
+  canvas.scale = Math.min(ZOOMS.at(-1), Math.max(ZOOMS[0], scale / PX_MM)) * PX_MM;
+  canvas.zoomed = true;
+  drawCanvas();
+  const after = page.getBoundingClientRect(), k = canvas.scale / s0;
+  desk.scrollLeft += after.left + (x - before.left) * k - x;
+  desk.scrollTop += after.top + (y - before.top) * k - y;
+}
+function zoomStep(dir) {
+  const now = canvas.scale / PX_MM;
+  const next = dir > 0 ? ZOOMS.find(z => z > now * 1.01) : [...ZOOMS].reverse().find(z => z < now / 1.01);
+  if (next) zoomTo(next * PX_MM);
+}
+$(".z-in", zoombar).addEventListener("click", () => zoomStep(1));
+$(".z-out", zoombar).addEventListener("click", () => zoomStep(-1));
+$(".z-fit", zoombar).addEventListener("click", () => {
+  canvas.zoomed = false; fitScale(true); drawCanvas(); desk.scrollTo({ left: 0, top: 0 });
+});
+// Ctrl + scroll, and pinching on a trackpad (which browsers send as Ctrl + scroll), zooms.
+$(".stage", cv).addEventListener("wheel", e => {
+  if (!e.ctrlKey) return;
+  e.preventDefault();
+  zoomTo(canvas.scale * Math.exp(-e.deltaY * 0.002), e.clientX, e.clientY);
+}, { passive: false });
+
 function drawCanvas() {
   const s = canvas.scale, stage = $(".stage", cv), page = kinds.write.sheet;
-  if (!s || !stage.clientWidth) return;
+  if (!s) return;
   const { w, h } = pageSize(), m = margins(), n = extraPages.length + 1;
+  // Zoomed in, the canvas grows past the desk and the desk scrolls; the rulers grow with it.
+  const wide = w * s + OFF + 56 + RULER;
+  cv.style.width = canvas.zoomed ? `${Math.ceil(wide)}px` : "";
+  const level = Math.round((s / PX_MM) * 100);
+  $(".z-level", zoombar).value = `${level}%`;
+  $(".z-in", zoombar).disabled = s / PX_MM >= ZOOMS.at(-1) - 0.001;
+  $(".z-out", zoombar).disabled = s / PX_MM <= ZOOMS[0] + 0.001;
+  if (!stage.clientWidth) return;
   const stageH = Math.max(n * h * s + (n - 1) * PAGE_GAP + OFF + 56, 220);
   const bw = Number(wf.elements.box_w.value), bh = Number(wf.elements.box_h.value);
   pageEls().forEach((el, k) => {
@@ -1060,6 +1190,8 @@ function syncRun() {
 
 mf.elements.mode.addEventListener("change", () => { syncMode(); checkSoon(0, true); });
 mf.elements.recipients.addEventListener("change", () => { merge.speed = null; checkSoon(0, true); });
+dropZone(mf.elements.recipients.closest("label"), mf.elements.recipients);
+dropZone($("#merge-check"), mf.elements.recipients);  // the big empty panel asks for the spreadsheet
 mf.elements.template.addEventListener("input", () => checkSoon());
 $$("input[name=box_w], input[name=size_pt]", mf).forEach(el => el.addEventListener("change", () => checkSoon()));
 syncMode();

@@ -6,7 +6,7 @@ from PIL import Image
 
 from hwmimic.imaging import drop_stray_marks, hand_reach, trim
 from hwmimic.intake.form_photo import extract_rows, rectify_form, remove_guides
-from hwmimic.intake.pdf import pdf_page_images
+from hwmimic.intake.pdf import page_images
 from hwmimic.intake.segment import segment_lines
 from hwmimic.intake.spacing import measure_spacing
 from hwmimic.profile import Consent, StyleProfile
@@ -21,10 +21,24 @@ def _set_consent(profile: StyleProfile, consent: Consent | None, evidence_src: P
         profile.consent = consent
 
 
-def profile_from_pdf(slug: str, name: str, pdf: Path, texts: list[str], exclude: list[int],
+def _letter_pages(scans: Path | list[Path]) -> list:
+    """The lines of each page of one or more scanned letters, letter by letter in the order given."""
+    scans = [scans] if isinstance(scans, Path) else scans
+    return [segment_lines(page) for scan in scans for page in page_images(scan)]
+
+
+def letter_lines(scans: Path | list[Path]) -> list:
+    """Every line of handwriting in one or more scanned letters, letter by letter in the order
+    given, each top to bottom. `exclude` and transcripts number lines in this order."""
+    return [c for page in _letter_pages(scans) for c in page]
+
+
+def profile_from_pdf(slug: str, name: str, pdf: Path | list[Path], texts: list[str], exclude: list[int],
                      consent: Consent | None, root_dir: Path, overwrite: bool = False,
                      evidence_src: Path | None = None) -> StyleProfile:
-    pages = [segment_lines(page) for page in pdf_page_images(pdf)]
+    """A profile from one or more scanned letters (PDFs or images): more letters, more of the
+    hand's lines for the engine to imitate."""
+    pages = _letter_pages(pdf)
     crops = [c for i, c in enumerate(c for page in pages for c in page) if i not in set(exclude)]
     if len(crops) != len(texts):
         raise ValueError(f"{len(crops)} lines found but {len(texts)} transcripts given")
@@ -63,7 +77,7 @@ def clean_samples(profile: StyleProfile) -> int:
 
 def spacing_from_pdf(profile: StyleProfile, pdf: Path, exclude: list[int] = ()) -> dict:
     """Measure the writer's line spacing and paragraph gap again, from one of their letters."""
-    measured = measure_spacing([segment_lines(page) for page in pdf_page_images(pdf)], set(exclude))
+    measured = measure_spacing(_letter_pages(pdf), set(exclude))
     profile.set_spacing(measured)
     profile.save()
     return measured
