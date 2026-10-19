@@ -6,8 +6,12 @@ from typing import Callable
 import numpy as np
 
 from hwmimic.engine.readback import cer, matches, needs_strict
+from hwmimic.imaging import size_drift, strip_leading_specks
 from hwmimic.layout import engine_chars, join_segments, split_for_engine
 from hwmimic.profile import StyleProfile
+
+
+MAX_DRIFT = 1.35  # a line whose biggest word is over this much taller than its typical one is written again
 
 
 @dataclass
@@ -26,6 +30,7 @@ class LineResult:
     recognized: str
     ok: bool
     flagged: bool
+    para: int = 0  # which paragraph of the text this line belongs to
 
 
 class Generator:
@@ -66,6 +71,8 @@ class Generator:
         rng = random.Random(seed)
         tried: list[set[str]] = [set() for _ in requests]
         results: list[LineResult | None] = [None] * len(requests)
+        tries = [0] * len(requests)
+        rank: list[tuple] = [()] * len(requests)  # how good the kept attempt of each line is: lower is better
         pending = list(range(len(requests)))
         for attempt in range(1, self.max_attempts + 1):
             if not pending:
@@ -84,7 +91,7 @@ class Generator:
                     raise RuntimeError(f"engine returned {len(images)} images for {len(idxs)} texts")
                 for i, img in zip(idxs, images):
                     tried[i].add(ref.id)
-                    produced[i] = (img, ref.id, s)
+                    produced[i] = (strip_leading_specks(img), ref.id, s)
             order = sorted(produced)
             reads = self.reader.read([produced[i][0] for i in order])
             still = []
@@ -93,12 +100,21 @@ class Generator:
                 strict = req.strict if req.strict is not None else needs_strict(req.text)
                 ok = matches(req.text, read, strict, self.tolerance)
                 img, ref_id, s = produced[i]
-                results[i] = LineResult(req.text, img, ref_id, s, attempt, read, ok, flagged=False)
-                if not ok:
+                tries[i] = attempt
+                drift = size_drift(img)
+                even = drift <= MAX_DRIFT
+                # Keep the best attempt, not the last: one that reads back and is even beats one that
+                # only reads back, which beats one that doesn't (then the closest reading, the steadiest hand).
+                mine = (not ok, not even, cer(req.text.lower(), " ".join(read.split()).lower()), drift)
+                if not rank[i] or mine < rank[i]:
+                    rank[i] = mine
+                    results[i] = LineResult(req.text, img, ref_id, s, attempt, read, ok, flagged=False)
+                if not (ok and even):
                     still.append(i)
             pending = still
-        for i in pending:
-            results[i].flagged = True
+        for i in range(len(requests)):
+            results[i].attempts = tries[i]
+            results[i].flagged = not results[i].ok
         return results  # type: ignore[return-value]
 
 

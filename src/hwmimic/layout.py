@@ -2,6 +2,8 @@
 import math
 import random
 import re
+import threading
+from collections import OrderedDict
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -9,7 +11,7 @@ from PIL import Image
 from skimage.morphology import skeletonize
 
 from hwmimic.imaging import ink_band, ink_mask
-from hwmimic.render.vector import pen_level, trace_outlines
+from hwmimic.render.vector import pen_level, roughen, trace_outlines
 
 PT_MM = 25.4 / 72
 BODY_PER_EM = 0.5  # letter body (x-height) as a fraction of the point size
@@ -25,6 +27,17 @@ PEN_BODY = (0.12, 0.24)
 # Written lines run wider for their letter size than the sample sheet they learn from
 # (about 1.1-1.4x by font). Until a font has learned its own ratio, assume this much.
 GENERATED_WIDER = 1.25
+# A line that falls short of the box (written lines vary about +-8% in width, and a wrap
+# can't know by how much) is stretched to the edge, unless it ends its paragraph: its
+# letters widen a touch, and what's still missing goes into the gaps between words.
+FILL_MARGIN = 0.8  # mm kept clear of the box's right edge, for a line's natural drift
+FILL_WIDEN = 1.04  # most a line's letters are widened by
+FILL_GAP = 0.6  # most a gap between words is lengthened by, as a fraction of itself
+GAP_BODY = 0.3  # a gap in the ink wider than this fraction of the letter body is between words
+# How rough a pen's edges get at full texture, as a fraction of the pen's width.
+TEXTURE_PEN = 0.1
+TRACE_CACHE = 400  # lines' traced outlines kept, so changing a slider doesn't trace every line again
+FIRST_BASELINE = 1.8  # first line's baseline below the box top, in letter bodies: room for ascenders
 
 
 @dataclass
@@ -42,6 +55,9 @@ class Style:
     pen: float = 0.5
     colour: str = "#1a1a1a"
     natural: bool = True
+    para_gap: float = 0.0  # extra space between paragraphs, in lines
+    fill: bool = False  # stretch every line but a paragraph's last to the box's width
+    texture: float = 0.0  # roughness of the pen's edges, 0 (smooth) to 1
 
 
 @dataclass
@@ -74,6 +90,12 @@ def wrap_text(text: str, max_chars: int) -> list[str]:
                 line = word
         out.append(line)
     return out
+
+
+def wrap_paragraphs(text: str, max_chars: int) -> list[tuple[int, str]]:
+    """The wrapped lines of a text, each with the number of the paragraph (newline-separated
+    chunk, blank ones counted) it came from."""
+    return [(k, line) for k, para in enumerate(text.split("\n")) for line in wrap_text(para, max_chars)]
 
 
 def body_mm(size_pt: float) -> float:
@@ -197,11 +219,81 @@ def pen_mm(style: Style) -> float:
     return body_mm(style.size_pt) * (PEN_BODY[0] + PEN_BODY[1] * float(np.clip(style.pen, 0, 1)))
 
 
-def layout_block(lines: list[np.ndarray], box: TextBox, style: Style, seed: int) -> Block:
+def word_gaps(img: np.ndarray, level: float, body_px: float) -> list[tuple[int, int]]:
+    """Runs of empty pixel columns wide enough to be between words: (first, end) pairs."""
+    cols = np.flatnonzero((img < 255 * (1 - level)).any(0))
+    if len(cols) < 2:
+        return []
+    ends = np.flatnonzero(np.diff(cols) > 1)
+    gaps = [(int(cols[j]) + 1, int(cols[j + 1])) for j in ends]
+    return [(a, b) for a, b in gaps if b - a >= max(4, GAP_BODY * body_px)]
+
+
+def fill_line(polys: list[np.ndarray], img: np.ndarray, level: float, scale: float, width_mm: float,
+              body_px: float) -> list[np.ndarray]:
+    """Stretch a line's outlines (in pixels) towards `width_mm`: first its letters, a little,
+    then the gaps between its words."""
+    lo = min(p[:, 0].min() for p in polys)
+    width = (max(p[:, 0].max() for p in polys) - lo) * scale
+    slack = width_mm - width
+    if width <= 0 or slack < 0.5:
+        return polys
+    k = min(1 + slack / width, FILL_WIDEN)
+    gaps = word_gaps(img, level, body_px)
+    left = slack - (k - 1) * width
+    grow = min(left / (sum(b - a for a, b in gaps) * k * scale), FILL_GAP) if gaps and left > 0.3 else 0.0
+    knots, shift, total = [], [], 0.0
+    for a, b in gaps:  # ink stays put either side of a gap; the gap itself takes up the slack
+        knots += [a + 1, b - 1]
+        shift += [total, total + grow * (b - a) * k]
+        total = shift[-1]
+    out = []
+    for p in polys:
+        x = lo + (p[:, 0] - lo) * k
+        if gaps:
+            x = x + np.interp(p[:, 0], knots, shift)
+        out.append(np.stack([x, p[:, 1]], 1))
+    return out
+
+
+_traces: OrderedDict = OrderedDict()
+_traces_lock = threading.Lock()  # layouts run on request threads and the writer's
+
+
+def traced_outlines(img: np.ndarray, level: float, widen: float) -> list[np.ndarray]:
+    """trace_outlines, remembered: tracing is most of the time a layout takes, and only the pen
+    changes what it gives (the widening is rounded to what the tracer can do, half a pixel)."""
+    widen = round(widen * 2) / 2
+    key = (img.shape, hash(img.tobytes()), round(level, 4), widen)
+    with _traces_lock:
+        if key in _traces:
+            _traces.move_to_end(key)
+            return _traces[key]
+    polys = trace_outlines(img, level=level, widen=widen)
+    with _traces_lock:
+        _traces[key] = polys
+        if len(_traces) > TRACE_CACHE:
+            _traces.popitem(last=False)
+    return polys
+
+
+def layout_block(lines: list[np.ndarray], box: TextBox, style: Style, seed: int,
+                 paras: list[int] | None = None) -> Block:
+    """Everything on one page; whatever doesn't fit runs past the box's bottom (see layout_pages)."""
+    return layout_pages(lines, box, style, seed, paras, paginate=False)[0]
+
+
+def layout_pages(lines: list[np.ndarray], box: TextBox, style: Style, seed: int,
+                 paras: list[int] | None = None, paginate: bool = True) -> list[Block]:
     """Place lines in the box, each scaled so its letters are the style's size. The engine
     writes each line at its own size with the same pen, so scaling alone gives the lines
     (and pieces written at different times) different pen widths; each line's strokes are
-    thickened or thinned to the style's pen width instead."""
+    thickened or thinned to the style's pen width instead.
+
+    `paras` numbers each line's paragraph: a gap opens between paragraphs, and with
+    `style.fill` each line but a paragraph's last is stretched to the box's width. Lines
+    that don't fit the box's height carry on at the top of a new page (all of them, in one
+    page, when `paginate` is off). Every page's `line_boxes` lists all the lines."""
     rng = random.Random(seed)
     bmm = body_mm(style.size_pt)
     step = style.size_pt * PT_MM * style.line_spacing
@@ -209,10 +301,13 @@ def layout_block(lines: list[np.ndarray], box: TextBox, style: Style, seed: int)
     scales = [line_scale(img, style) for img in lines]
     strokes = [stroke_px(img, level) * k for img, k in zip(lines, scales)]  # in mm
     target = pen_mm(style)
-    placed, boxes, overflow = [], [], False
-    baseline = bmm * 1.8  # room for ascenders above the first line's body
-    for img, scale, stroke in zip(lines, scales, strokes):
-        bottom = ink_band(img)[1]
+    fill = style.fill and paras is not None and box.align == "left"
+    paras = paras if paras is not None else [0] * len(lines)
+    pages: list[dict] = [{"polys": [], "boxes": {}, "overflow": False}]
+    top = bmm * FIRST_BASELINE
+    baseline, prev = top, None
+    for i, (img, scale, stroke) in enumerate(zip(lines, scales, strokes)):
+        top_px, bottom = ink_band(img)
         widen = float(np.clip((target - stroke) / scale, -MAX_WIDEN_PX, MAX_WIDEN_PX)) if stroke else 0.0
         ca, sa = 1.0, 0.0
         if style.natural:
@@ -223,15 +318,19 @@ def layout_block(lines: list[np.ndarray], box: TextBox, style: Style, seed: int)
             dy = 0.0
         # Trace first, then position from the traced extent: outlines sit a fraction of a
         # pixel outside the ink, so positioning from raw ink columns can spill past the box.
+        traced = traced_outlines(img, level, widen)
+        if not traced:
+            baseline += step
+            continue
+        if fill and i + 1 < len(lines) and paras[i + 1] == paras[i]:
+            traced = fill_line(traced, img, level, scale, box.width_mm - FILL_MARGIN, bottom - top_px)
         line_polys = []
-        for poly in trace_outlines(img, level=level, widen=widen):
+        for poly in traced:
             p = (poly - [0, bottom]) * scale  # origin: line baseline
             p = np.stack([p[:, 0] * ca - p[:, 1] * sa, p[:, 0] * sa + p[:, 1] * ca], 1)
             line_polys.append(p)
-        if not line_polys:
-            boxes.append(None)
-            baseline += step
-            continue
+        if style.texture > 0:
+            line_polys = roughen(line_polys, style.texture * TEXTURE_PEN * target, np.random.default_rng([seed, i]))
         lo = min(p[:, 0].min() for p in line_polys)
         hi = max(p[:, 0].max() for p in line_polys)
         width = hi - lo
@@ -247,26 +346,37 @@ def layout_block(lines: list[np.ndarray], box: TextBox, style: Style, seed: int)
             x0 = 0.0
             if style.natural:  # a little drift from the margin, never past the box's edge
                 x0 += min(rng.uniform(0, 0.6), max(0.0, box.width_mm - width))
+        if prev is not None and paras[i] != prev:  # a new paragraph: a gap, and a line for each blank one
+            baseline += step * (style.para_gap + paras[i] - prev - 1)
+        if paginate and pages[-1]["polys"] and baseline + dy + max(p[:, 1].max() for p in line_polys) > box.height_mm:
+            pages.append({"polys": [], "boxes": {}, "overflow": False})
+            baseline = top
+        page = pages[-1]
         moved = [p + [x0 - lo, baseline + dy] for p in line_polys]
-        placed.extend(moved)
+        page["polys"].extend(moved)
         pts = np.concatenate(moved)
-        boxes.append([*pts.min(0), *pts.max(0)])
+        page["boxes"][i] = [*pts.min(0), *pts.max(0)]
         if width > box.width_mm + 0.5:
-            overflow = True
+            page["overflow"] = True
+        prev = paras[i]
         baseline += step
-    if placed:
-        allp = np.concatenate(placed)
-        if box.valign == "middle":
-            shift = (box.height_mm - (allp[:, 1].max() - allp[:, 1].min())) / 2 - allp[:, 1].min()
-            placed = [p + [0, shift] for p in placed]
-            boxes = [b and [b[0], b[1] + shift, b[2], b[3] + shift] for b in boxes]
+    blocks = []
+    for page in pages:
+        placed, boxes, overflow = page["polys"], page["boxes"], page["overflow"]
+        if placed:
             allp = np.concatenate(placed)
-        if allp[:, 1].max() > box.height_mm + 0.5 or allp[:, 1].min() < -0.5:
-            overflow = True
-        if allp[:, 0].min() < -0.5 or allp[:, 0].max() > box.width_mm + 0.5:
-            overflow = True
-    return Block(placed, box.width_mm, box.height_mm, overflow,
-                 [b and [round(float(v), 2) for v in b] for b in boxes])
+            if box.valign == "middle":
+                shift = (box.height_mm - (allp[:, 1].max() - allp[:, 1].min())) / 2 - allp[:, 1].min()
+                placed = [p + [0, shift] for p in placed]
+                boxes = {i: [b[0], b[1] + shift, b[2], b[3] + shift] for i, b in boxes.items()}
+                allp = np.concatenate(placed)
+            if allp[:, 1].max() > box.height_mm + 0.5 or allp[:, 1].min() < -0.5:
+                overflow = True
+            if allp[:, 0].min() < -0.5 or allp[:, 0].max() > box.width_mm + 0.5:
+                overflow = True
+        blocks.append(Block(placed, box.width_mm, box.height_mm, overflow,
+                            [[round(float(v), 2) for v in boxes[i]] if i in boxes else None for i in range(len(lines))]))
+    return blocks
 
 
 def normalise_postcode(pc: str) -> str:

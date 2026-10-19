@@ -2,6 +2,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const state = { write: null, env: null, profiles: [], envelopes: null };
+const extraPages = [];  // the Write tab's pages after the first: drawn when the writing runs over
 
 // Per-browser conveniences only (look settings, last tab). Never recipient addresses.
 const store = {
@@ -47,6 +48,7 @@ function settingsFrom(form, extra = {}) {
     box_w: num("box_w", 120), box_h: num("box_h", 40), size_pt: num("size_pt", 14), spacing: num("spacing", 1.6),
     pen: num("pen", 0.5), colour: v("colour") ? v("colour").value : "#1f3a8a",
     align: v("align") ? v("align").value || "left" : "left", natural: v("natural") ? v("natural").checked : true,
+    para_gap: num("para_gap", 0.5), fill: v("fill") ? v("fill").checked : true, texture: num("texture", 0.5),
     seed: num("seed", 0),
     page_w: v("page_w") ? num("page_w", null) : null, page_h: v("page_h") ? num("page_h", null) : null,
     margin_l: num("margin_l", 0), margin_t: num("margin_t", 0), ...extra,
@@ -54,7 +56,7 @@ function settingsFrom(form, extra = {}) {
 }
 
 // Restore a form's look settings from last time, and keep them up to date.
-const REMEMBERED = ["size_pt", "pen", "spacing", "colour", "align", "natural", "box_w", "box_h", "envelope", "mode", "template",
+const REMEMBERED = ["size_pt", "pen", "spacing", "para_gap", "fill", "texture", "colour", "align", "natural", "box_w", "box_h", "envelope", "mode", "template",
   "paper", "page_w", "page_h", "margin_t", "margin_r", "margin_b", "margin_l", "margins_same"];
 function remember(form, key) {
   for (const [n, val] of Object.entries(store.get(`look.${key}`, {}))) {
@@ -95,6 +97,8 @@ function button(cls, text, onClick) {
 const ICON = {
   thin: `<svg viewBox="0 0 20 16" aria-hidden="true"><path d="M2 12C7 3 12 3 18 10" stroke-width="1"/></svg>`,
   thick: `<svg viewBox="0 0 20 16" aria-hidden="true"><path d="M2 12C7 3 12 3 18 10" stroke-width="3.2"/></svg>`,
+  smooth: `<svg viewBox="0 0 20 16" aria-hidden="true"><path d="M2 8h16" stroke-width="2.4"/></svg>`,
+  rough: `<svg viewBox="0 0 20 16" aria-hidden="true"><path d="M2 8l2-1.4 2 1.6 2-1.8 2 1.4 2-1.6 2 1.8 2-1.4 2 1" stroke-width="2.4"/></svg>`,
   tight: `<svg viewBox="0 0 20 16" aria-hidden="true"><path d="M3 6.5h14M3 9.5h14"/></svg>`,
   loose: `<svg viewBox="0 0 20 16" aria-hidden="true"><path d="M3 2.5h14M3 13.5h14"/></svg>`,
   left: `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3h12M2 6.5h7M2 10h12M2 13.5h7"/></svg>`,
@@ -102,17 +106,26 @@ const ICON = {
   right: `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3h12M7 6.5h7M2 10h12M7 13.5h7"/></svg>`,
 };
 const INKS = [["#1f3a8a", "Blue-black"], ["#2147c4", "Blue"], ["#1a1a1a", "Black"]];
-const SHOW = { pt: v => `${v} pt`, pen: v => (v < 0.3 ? "Fine" : v < 0.7 ? "Medium" : "Bold"), x: v => `${Number(v).toFixed(1)}×` };
+const SHOW = {
+  pt: v => `${v} pt`, pen: v => (v < 0.3 ? "Fine" : v < 0.7 ? "Medium" : "Bold"), x: v => `${Number(v).toFixed(1)}×`,
+  gap: v => (Number(v) === 0 ? "None" : `${Number(v).toFixed(1)} line${Number(v) === 1 ? "" : "s"}`),
+  rough: v => (v < 0.1 ? "Smooth" : v < 0.4 ? "Light" : v < 0.75 ? "Medium" : "Rough"),
+};
 
-function lookTools({ size = 14, sizeRange = [8, 36], spacing = true, spacingClass = "", align = true }) {
+function lookTools({ size = 14, sizeRange = [8, 36], spacing = true, spacingClass = "", align = true, paragraphs = false }) {
   const tool = (cap, out, body, cls = "") => `<div class="tool ${cls}"><span class="cap">${cap} ${out}</span>${body}</div>`;
   return [
     tool("Size", `<output data-for="size_pt" data-show="pt"></output>`,
       `<div class="slide"><span class="glyph small" aria-hidden="true">A</span><input name="size_pt" type="range" min="${sizeRange[0]}" max="${sizeRange[1]}" step="0.5" value="${size}" aria-label="Writing size"><span class="glyph big" aria-hidden="true">A</span></div>`),
     tool("Pen", `<output data-for="pen" data-show="pen"></output>`,
       `<div class="slide">${ICON.thin}<input name="pen" type="range" min="0" max="1" step="0.05" value="0.5" aria-label="Pen thickness">${ICON.thick}</div>`),
+    tool("Texture", `<output data-for="texture" data-show="rough"></output>`,
+      `<div class="slide">${ICON.smooth}<input name="texture" type="range" min="0" max="1" step="0.05" value="0.5" aria-label="Roughness of the pen's edges">${ICON.rough}</div>`),
     spacing ? tool("Line spacing", `<output data-for="spacing" data-show="x"></output>`,
       `<div class="slide">${ICON.tight}<input name="spacing" type="range" min="1" max="3" step="0.1" value="1.6" aria-label="Line spacing">${ICON.loose}</div>`, spacingClass) : "",
+    paragraphs ? tool("Gap between paragraphs", `<output data-for="para_gap" data-show="gap"></output>`,
+      `<div class="slide">${ICON.tight}<input name="para_gap" type="range" min="0" max="3" step="0.1" value="0.5" aria-label="Gap between paragraphs, in lines">${ICON.loose}</div>`, spacingClass) : "",
+    paragraphs ? tool("Even line ends", "", `<label class="switch" title="Stretch each line to the right edge, except the last line of a paragraph"><input name="fill" type="checkbox" checked aria-label="Even line ends"><span aria-hidden="true"></span></label>`, spacingClass) : "",
     tool("Ink", "", `<div class="swatches">${INKS.map(([c, n]) =>
       `<button type="button" class="swatch" data-colour="${c}" style="--c:${c}" title="${n}" aria-label="${n} ink"></button>`).join("")}
       <label class="swatch custom" title="Any other colour"><input name="colour" type="color" value="#1f3a8a" aria-label="Another ink colour"></label></div>`),
@@ -370,7 +383,7 @@ function setBusy(kind, on) {
   $$(".controls button", k.form).forEach(b => { b.disabled = on; });
   k.sheet.classList.toggle("busy", on);
   if (kind === "write") {
-    $(".lines", k.sheet).inert = on;
+    for (const page of pageEls()) { page.classList.toggle("busy", on); $(".lines", page).inert = on; }
     if (on) $(".takebar", cv).hidden = true;
   }
   if (on) {
@@ -379,7 +392,7 @@ function setBusy(kind, on) {
 }
 
 function showSvg(kind, data) {
-  if (kind === "write") { $(".ink", kinds.write.sheet).innerHTML = data.svg; return; }
+  if (kind === "write") { setPages(data.pages); return; }
   placeOnEnvelope(kinds.env.sheet, data);
 }
 
@@ -392,7 +405,7 @@ function placeOnEnvelope(env, data) {
     left: `${(p.x / p.w) * 100}%`, top: `${(p.y / p.h) * 100}%`,
     width: `${(data.box.w / p.w) * 100}%`, height: `${(data.box.h / p.h) * 100}%`, fontSize: "",
   });
-  addr.innerHTML = data.svg;
+  addr.innerHTML = data.pages[0].svg;
 }
 
 async function render(kind) {
@@ -473,7 +486,7 @@ function renderResult(kind, data, afterRetry) {
 }
 
 for (const [kind, k] of Object.entries(kinds)) {
-  $(".look", k.form).innerHTML = kind === "write" ? lookTools({}) : lookTools({ size: 16, sizeRange: [10, 30], spacing: false, align: false });
+  $(".look", k.form).innerHTML = kind === "write" ? lookTools({ paragraphs: true }) : lookTools({ size: 16, sizeRange: [10, 30], spacing: false, align: false });
   remember(k.form, kind);
   bindLook(k.form);
   k.form.addEventListener("submit", e => { e.preventDefault(); runWrite(kind); });
@@ -483,7 +496,7 @@ for (const [kind, k] of Object.entries(kinds)) {
   let t;
   $$(".look input", k.form).forEach(el => el.addEventListener("input", () => {
     if (!state[kind]) return;
-    if (el.name === "colour") $$("svg path", k.sheet).forEach(path => path.setAttribute("fill", el.value));
+    if (el.name === "colour") (kind === "write" ? pageEls() : [k.sheet]).forEach(page => $$("svg path", page).forEach(path => path.setAttribute("fill", el.value)));
     clearTimeout(t);
     t = setTimeout(() => render(kind).catch(() => {}), 120);
   }));
@@ -558,17 +571,38 @@ function fitScale(force = false) {
   }
 }
 
+// The pages on the desk: the first (with the handles for resizing) and any the writing runs on to.
+const PAGE_GAP = 28;
+const pageEls = () => [kinds.write.sheet, ...extraPages];
+
+// Show the writing's pages: draw each one's ink, adding or taking away pages after the first.
+function setPages(pages) {
+  while (extraPages.length < pages.length - 1) {
+    const el = Object.assign(document.createElement("div"), { className: "box extra" });
+    el.innerHTML = `<div class="area"><div class="ink"></div><div class="lines" role="group" aria-label="Written lines: choose one to see its takes"></div></div>`;
+    $(".stage", cv).insertBefore(el, bar);
+    extraPages.push(el);
+  }
+  while (extraPages.length > pages.length - 1) extraPages.pop().remove();
+  pageEls().forEach((el, k) => { $(".ink", el).innerHTML = pages[k].svg; });
+  fitScale(); drawCanvas();
+}
+
 function drawCanvas() {
   const s = canvas.scale, stage = $(".stage", cv), page = kinds.write.sheet;
   if (!s || !stage.clientWidth) return;
-  const { w, h } = pageSize(), m = margins(), stageH = Math.max(h * s + OFF + 56, 220);
-  Object.assign(page.style, { left: `${OFF}px`, top: `${OFF}px`, width: `${w * s}px`, height: `${h * s}px` });
-  const area = $(".area", page), bw = Number(wf.elements.box_w.value), bh = Number(wf.elements.box_h.value);
-  Object.assign(area.style, { left: `${(m.l / w) * 100}%`, top: `${(m.t / h) * 100}%`, width: `${(bw / w) * 100}%`, height: `${(bh / h) * 100}%` });
-  area.classList.toggle("flush", !(m.t || m.r || m.b || m.l));
+  const { w, h } = pageSize(), m = margins(), n = extraPages.length + 1;
+  const stageH = Math.max(n * h * s + (n - 1) * PAGE_GAP + OFF + 56, 220);
+  const bw = Number(wf.elements.box_w.value), bh = Number(wf.elements.box_h.value);
+  pageEls().forEach((el, k) => {
+    Object.assign(el.style, { left: `${OFF}px`, top: `${OFF + k * (h * s + PAGE_GAP)}px`, width: `${w * s}px`, height: `${h * s}px` });
+    const a = $(".area", el);
+    Object.assign(a.style, { left: `${(m.l / w) * 100}%`, top: `${(m.t / h) * 100}%`, width: `${(bw / w) * 100}%`, height: `${(bh / h) * 100}%` });
+    a.classList.toggle("flush", !(m.t || m.r || m.b || m.l));
+  });
   stage.style.height = `${stageH}px`;
   drawRuler($(".ruler.h", cv), stage.clientWidth, w, s, true);
-  drawRuler($(".ruler.v", cv), stageH, h, s, false);
+  drawRuler($(".ruler.v", cv), stageH, h, s, false, n);
   $(".dims", page).textContent = `${w} × ${h} mm`;
   const [e, so] = [$(".handle.e", page), $(".handle.s", page)];
   e.setAttribute("aria-valuenow", w); e.setAttribute("aria-valuetext", `${w} millimetres wide`);
@@ -577,21 +611,25 @@ function drawCanvas() {
 }
 
 // A ruler in millimetres, like a word processor's: white where the page is, ticks every mm or so.
-function drawRuler(el, lengthPx, activeMm, s, across) {
-  const total = Math.floor((lengthPx - OFF) / s), step = s >= 4 ? 1 : s >= 2 ? 2 : 5;
-  const every = [10, 20, 50, 100].find(n => n * s >= 34) || 100;
-  let ticks = "", labels = "";
-  for (let mm = 0; mm <= total; mm += step) {
-    const p = (OFF + mm * s).toFixed(1), len = mm % every === 0 ? 9 : mm % 5 === 0 ? 6 : 3;
-    ticks += across ? `M${p} ${RULER}v-${len}` : `M${RULER} ${p}h-${len}`;
-    if (mm % every === 0) {
-      labels += across ? `<text x="${p}" y="9">${mm}</text>` : `<text x="9" y="${p}" transform="rotate(-90 9 ${p})">${mm}</text>`;
+// With several pages (`count`), the ruler starts again at 0 beside each one.
+function drawRuler(el, lengthPx, activeMm, s, across, count = 1) {
+  const step = s >= 4 ? 1 : s >= 2 ? 2 : 5, every = [10, 20, 50, 100].find(n => n * s >= 34) || 100;
+  const total = count > 1 ? Math.floor(activeMm) : Math.floor((lengthPx - OFF) / s);
+  const a = (activeMm * s).toFixed(1), [W, H] = across ? [lengthPx, RULER] : [RULER, lengthPx];
+  let ticks = "", labels = "", bands = "";
+  for (let k = 0; k < count; k++) {
+    const o = OFF + k * (activeMm * s + PAGE_GAP);
+    bands += across ? `<rect class="band" x="${o}" y="0" width="${a}" height="${RULER}"/>`
+      : `<rect class="band" x="0" y="${o}" width="${RULER}" height="${a}"/>`;
+    for (let mm = 0; mm <= total; mm += step) {
+      const p = (o + mm * s).toFixed(1), len = mm % every === 0 ? 9 : mm % 5 === 0 ? 6 : 3;
+      ticks += across ? `M${p} ${RULER}v-${len}` : `M${RULER} ${p}h-${len}`;
+      if (mm % every === 0) {
+        labels += across ? `<text x="${p}" y="9">${mm}</text>` : `<text x="9" y="${p}" transform="rotate(-90 9 ${p})">${mm}</text>`;
+      }
     }
   }
-  const a = (activeMm * s).toFixed(1), [W, H] = across ? [lengthPx, RULER] : [RULER, lengthPx];
-  const band = across ? `<rect class="band" x="${OFF}" y="0" width="${a}" height="${RULER}"/>`
-    : `<rect class="band" x="0" y="${OFF}" width="${RULER}" height="${a}"/>`;
-  el.innerHTML = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${band}<path d="${ticks}"/>${labels}</svg>`;
+  el.innerHTML = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${bands}<path d="${ticks}"/>${labels}</svg>`;
 }
 
 function boxChanged() {
@@ -640,7 +678,7 @@ function syncFit(data) {
   if (!b) return;
   const m = margins(), have = pageSize().h;
   const want = clampPage(Math.ceil(data.content.h + 2 + m.t + m.b));
-  b.hidden = wf.elements.paper.value !== "custom" || !data.content.h || Math.abs(want - have) < 3;
+  b.hidden = wf.elements.paper.value !== "custom" || data.pages.length > 1 || !data.content.h || Math.abs(want - have) < 3;
   b.textContent = want > have ? `Make the page taller to fit the writing (${want} mm)` : `Trim the page to the writing (${want} mm tall)`;
   b.onclick = () => { setPage("h", want); boxChanged(); };
 }
@@ -672,15 +710,16 @@ function showPiece(data, afterRetry = false) {
   if (lines.sel >= data.lines.length) lines.sel = -1;
   drawLines(data);
   const box = kinds.write.result, n = data.lines.length, bad = data.lines.filter(l => l.flagged).length;
+  const pagesNote = data.pages.length > 1 ? ` on ${data.pages.length} pages` : "";
   box.innerHTML = `
     <p class="tally ${bad ? "warn" : "ok"}"></p>
     <div class="actions bulk" hidden></div>
-    <p class="warn overflow" hidden>The writing runs outside the box. Drag the box bigger or make the size smaller. If you make it wider, press <b>Write it</b> again so the text wraps to the new width.</p>
+    <p class="warn overflow" hidden>A line runs outside the box. Make the writing area wider or the size smaller. If you make it wider, press <b>Write it</b> again so the text wraps to the new width.</p>
     <p class="fit-row"><button type="button" class="linkish fit" hidden></button></p>
     <p class="hint">Click a line to see its takes. Keys: <kbd>↑</kbd> <kbd>↓</kbd> choose a line, <kbd>←</kbd> <kbd>→</kbd> flip between takes, <kbd>R</kbd> new take.</p>`;
   $(".tally", box).textContent = bad
-    ? `${plural(n, "line")} · ${bad} ${bad === 1 ? "needs" : "need"} a look${afterRetry ? ", even with a new take" : ""}. ${bad === 1 ? "It has" : "They have"} an orange mark.`
-    : `${plural(n, "line")} · ${n === 1 ? "it reads" : "every line reads"} back correctly${afterRetry ? " now" : ""}.`;
+    ? `${plural(n, "line")}${pagesNote} · ${bad} ${bad === 1 ? "needs" : "need"} a look${afterRetry ? ", even with a new take" : ""}. ${bad === 1 ? "It has" : "They have"} an orange mark.`
+    : `${plural(n, "line")}${pagesNote} · ${n === 1 ? "it reads" : "every line reads"} back correctly${afterRetry ? " now" : ""}.`;
   if (bad) {
     const acts = $(".bulk", box);
     acts.hidden = false;
@@ -695,13 +734,20 @@ function showPiece(data, afterRetry = false) {
   syncDownloads();
 }
 
+// Which page a line is on, and where on it (mm from the writing area's top left).
+function lineAt(i) {
+  const pages = lines.data?.pages || [];
+  const page = pages.findIndex(p => p.line_boxes[i]);
+  return page < 0 ? null : { page, box: pages[page].line_boxes[i] };
+}
+
 function drawLines(data) {
   lines.data = data;
-  const layer = $(".lines", kinds.write.sheet), refocus = layer.contains(document.activeElement);
+  const layers = pageEls().map(el => $(".lines", el)), refocus = layers.some(l => l.contains(document.activeElement));
   const { w, h } = data.box;
-  layer.replaceChildren(...data.lines.map((l, i) => {
-    const b = data.line_boxes?.[i];
-    if (!b) return document.createComment("blank line");
+  layers.forEach((layer, k) => layer.replaceChildren(...data.lines.flatMap((l, i) => {
+    const b = data.pages[k].line_boxes[i];
+    if (!b) return [];
     const [x0, y0, x1, y1] = b, pad = Math.max(0.6, (y1 - y0) * 0.12);
     const el = button("line", "", () => selectLine(i));
     el.dataset.i = i;
@@ -714,15 +760,15 @@ function drawLines(data) {
       Object.assign(squiggle.style, { left: pct(x0, w), width: pct(x1 - x0, w) });
       el.append(squiggle);
     }
-    return el;
-  }));
+    return [el];
+  })));
   selectLine(lines.sel, refocus);
 }
 
 function selectLine(i, focus = false) {
   const n = lines.data ? lines.data.lines.length : 0;
   lines.sel = i < 0 || !n ? -1 : Math.min(n - 1, i);
-  for (const el of $$(".line", kinds.write.sheet)) {
+  for (const el of $$(".line", cv)) {
     const on = Number(el.dataset.i) === lines.sel;
     el.classList.toggle("sel", on);
     el.setAttribute("aria-pressed", String(on));
@@ -733,9 +779,10 @@ function selectLine(i, focus = false) {
 
 // The takes bar sits just under the chosen line, or just over it if there's no room below.
 function placeTakebar() {
-  const d = lines.data, l = d?.lines[lines.sel], b = d?.line_boxes?.[lines.sel], page = kinds.write.sheet;
-  bar.hidden = !l || !b || page.classList.contains("busy");
+  const d = lines.data, l = d?.lines[lines.sel], at = l && lineAt(lines.sel), page = at && pageEls()[at.page];
+  bar.hidden = !l || !at || !page || page.classList.contains("busy");
   if (bar.hidden) return;
+  const b = at.box;
   $(".tb-count", bar).textContent = `Take ${l.take + 1} of ${l.takes.length}`;
   const v = $(".tb-verdict", bar);
   v.textContent = lines.busy ? "Writing a new take…" : verdict(l);
@@ -777,7 +824,7 @@ async function newTake() {
   }
 }
 
-$(".lines", kinds.write.sheet).addEventListener("click", e => { if (e.target === e.currentTarget) selectLine(-1); });
+cv.addEventListener("click", e => { if (e.target.matches(".lines")) selectLine(-1); });
 $(".tb-prev", bar).addEventListener("click", () => flipTake(-1));
 $(".tb-next", bar).addEventListener("click", () => flipTake(1));
 $(".tb-new", bar).addEventListener("click", newTake);
@@ -800,7 +847,8 @@ $(".anyway", use).addEventListener("change", syncDownloads);
 $$("button[data-fmt]", use).forEach(b => b.addEventListener("click", async () => {
   try {
     const res = await postJSON(`/api/jobs/${state.write.job}/export`, { fmt: b.dataset.fmt, settings: settingsFrom(wf), allow_flagged: $(".anyway", use).checked });
-    saveBlob(await res.blob(), `handwriting.${b.dataset.fmt}`);
+    const several = res.headers.get("content-type") === "application/zip";  // a page each, when the writing runs over
+    saveBlob(await res.blob(), several ? `handwriting-${b.dataset.fmt}.zip` : `handwriting.${b.dataset.fmt}`);
     say(use, "");
   } catch (e) { say(use, e.message, true); }
 }));
@@ -827,7 +875,7 @@ ef.addEventListener("input", drawGuide);
 // ---------- mail merge ----------
 const mf = $("#merge-form");
 const merge = { check: null, mapping: null, speed: null, test: null, running: false };
-$(".look", mf).innerHTML = lookTools({ size: 16, spacingClass: "note-only", align: false });
+$(".look", mf).innerHTML = lookTools({ size: 16, spacingClass: "note-only", align: false, paragraphs: true });
 remember(mf, "merge");
 bindLook(mf);
 

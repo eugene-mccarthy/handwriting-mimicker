@@ -94,3 +94,18 @@ def test_engine_image_count_mismatch_raises(tmp_path):
     p.add_line("ref", np.full((64, 100), 255, np.uint8))
     with pytest.raises(RuntimeError, match="returned 1 images for 2 texts"):
         Generator(ShortEngine(), None).generate_lines(p, [LineRequest("a"), LineRequest("b")], 0)
+
+
+def test_an_uneven_line_is_written_again_and_the_steadiest_attempt_kept(tmp_path, monkeypatch):
+    import hwmimic.engine.generator as gen
+    drifts = iter([2.0, 1.2])  # the first attempt reads back but has a giant word; the second is even
+    monkeypatch.setattr(gen, "size_drift", lambda img: next(drifts))
+    eng = FakeEngine()
+    (res,) = Generator(eng, FakeReader(), max_attempts=3).generate_lines(_profile(tmp_path), [LineRequest("hello there")], seed=1)
+    assert res.ok and not res.flagged and res.attempts == 2 and len(eng.calls) == 2
+    drifts = iter([1.9, 1.5, 1.7])  # never even: the least uneven is kept, and it isn't flagged (it reads back)
+    kept = []
+    monkeypatch.setattr(gen, "size_drift", lambda img: (kept.append(img), next(drifts))[1])
+    (res,) = Generator(FakeEngine(), FakeReader(), max_attempts=3).generate_lines(_profile(tmp_path), [LineRequest("hello there")], seed=1)
+    assert res.image is kept[1] and res.attempts == 3 and res.ok and not res.flagged
+
