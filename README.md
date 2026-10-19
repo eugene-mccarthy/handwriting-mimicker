@@ -35,6 +35,10 @@ If you already have a scanned letter in the writer's hand, build the profile fro
 
 Use `--exclude 31,32` to skip segmented line numbers that are not handwriting (for example, a printed header).
 
+When a letter is cut into lines, writing from the line above or below that hangs onto a line (a neighbour's "g", say) is wiped from its sample, and samples whose letters still come out small at the engine's 64 px are not copied from: the lines written from them come out small, and print thin and broken once enlarged. Fonts built before this can be cleaned with `clean-samples` (all fonts, or the ones named). Each sample's first version is kept in `<profile>/lines-original/`, so cleaning again changes nothing.
+
+    uv run hwmimic clean-samples stu3
+
 ## Exit codes
 - `0`: success.
 - `1`: profile not found, or the profile could not be built from the input.

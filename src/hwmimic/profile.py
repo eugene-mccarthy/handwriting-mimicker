@@ -7,7 +7,14 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from hwmimic.imaging import ink_band, ink_mask, resize_to_height
+from hwmimic.imaging import ink_band, ink_mask, letter_band, resize_to_height
+
+# The engine sees a sample at 64 px high and copies the size of its letters, so a sample whose
+# letters come out smaller than this share of the hand's usual size (its crop made tall by
+# long loops or another line's writing) isn't copied from: the lines written from it come out
+# small and print thin and broken once enlarged to match the rest.
+UNDERSIZED = 0.8
+ORIGINALS = "lines-original"  # each sample as first cut from its page, kept when it's cleaned
 
 
 @dataclass
@@ -41,6 +48,7 @@ class StyleProfile:
         if (root / "profile.json").exists() and not overwrite:
             raise FileExistsError(f"profile '{slug}' already exists (use --force to replace it)")
         (root / "lines").mkdir(parents=True, exist_ok=True)
+        shutil.rmtree(root / ORIGINALS, ignore_errors=True)  # a replaced font's originals aren't this one's
         return cls(slug, name, root)
 
     def attach_consent(self, given_by: str, date: str, evidence_src: Path) -> Consent:
@@ -54,10 +62,14 @@ class StyleProfile:
         self.consent = Consent(given_by, date, f"consent/{src.name}")
         return self.consent
 
-    def add_line(self, text: str, image: np.ndarray) -> LineSample:
+    def add_line(self, text: str, image: np.ndarray, original: np.ndarray | None = None) -> LineSample:
+        """A sample line; `original` is how it was first cut, if `image` has been cleaned since."""
         sid = f"l{len(self.lines):03d}"
         rel = f"lines/{sid}.png"
         Image.fromarray(image).save(self.root / rel)
+        if original is not None and not np.array_equal(original, image):
+            (self.root / ORIGINALS).mkdir(exist_ok=True)
+            Image.fromarray(original).save(self.root / ORIGINALS / f"{sid}.png")
         sample = LineSample(sid, text, rel)
         self.lines.append(sample)
         return sample
@@ -65,11 +77,26 @@ class StyleProfile:
     def load_image(self, sample: LineSample) -> np.ndarray:
         return np.asarray(Image.open(self.root / sample.image).convert("L"))
 
+    def original_image(self, sample: LineSample) -> np.ndarray:
+        """The sample as first cut from its page, before any cleaning."""
+        kept = self.root / ORIGINALS / Path(sample.image).name
+        return np.asarray(Image.open(kept).convert("L")) if kept.exists() else self.load_image(sample)
+
+    def replace_image(self, sample: LineSample, image: np.ndarray) -> None:
+        """Put a cleaned image in a sample's place, keeping the first one."""
+        kept = self.root / ORIGINALS / Path(sample.image).name
+        if not kept.exists():
+            kept.parent.mkdir(exist_ok=True)
+            shutil.copyfile(self.root / sample.image, kept)
+        Image.fromarray(image).save(self.root / sample.image)
+
     def usable_references(self, min_score: float = 0.5) -> list[LineSample]:
-        return [s for s in self.lines if not s.excluded and (s.score is None or s.score >= min_score)]
+        small = set(self.metrics.get("undersized", ()))
+        return [s for s in self.lines
+                if not s.excluded and s.id not in small and (s.score is None or s.score >= min_score)]
 
     def compute_metrics(self) -> None:
-        wpc, body = [], []
+        wpc, body, size = [], [], {}
         for s in self.lines:
             if s.excluded or not s.text.strip():
                 continue
@@ -79,7 +106,21 @@ class StyleProfile:
                 wpc.append((xs[-1] - xs[0] + 1) / len(s.text))
             top, bottom = ink_band(g)
             body.append(bottom - top)
-        self.metrics = {"wpc64": float(np.median(wpc)) if wpc else 0.0, "body64": float(np.median(body)) if body else 0.0}
+            top, bottom = letter_band(g)  # unlike the band above, another line's writing doesn't swell it
+            size[s.id] = bottom - top
+        usual = float(np.median(list(size.values()))) if size else 0.0
+        self.metrics = {**self.metrics, "wpc64": float(np.median(wpc)) if wpc else 0.0,
+                        "body64": float(np.median(body)) if body else 0.0,
+                        "undersized": sorted(i for i, v in size.items() if v < UNDERSIZED * usual)}
+
+    def spacing(self) -> dict:
+        """The writer's own line spacing and paragraph gap, where a letter showed them."""
+        return {k: self.metrics[k] for k in ("line_spacing", "para_gap") if k in self.metrics}
+
+    def set_spacing(self, measured: dict) -> None:
+        for k in ("line_spacing", "para_gap"):
+            self.metrics.pop(k, None)
+        self.metrics.update(measured)
 
     def save(self) -> None:
         d = {"slug": self.slug, "name": self.name, "lines": [asdict(s) for s in self.lines],

@@ -166,6 +166,7 @@ button.chip:hover { border-color: var(--ink); }
 .tool { display: flex; flex-direction: column; gap: .3rem; }
 .tool .cap { font-size: .78rem; color: var(--muted); display: flex; gap: .35rem; align-items: baseline; }
 .tool output { color: var(--text); font-weight: 700; }
+.tool .own-spacing { font-size: inherit; color: var(--muted); }
 .slide { display: flex; align-items: center; gap: .45rem; height: 28px; }
 .slide input[type=range] { width: 6.5rem; }
 .look.stacked .slide input[type=range] { flex: 1; width: auto; }

@@ -391,6 +391,25 @@ def test_font_from_letter_is_named_not_assigned_to_anyone(client, tmp_path):
     assert _write_with(client, "lauren-s-hand")
 
 
+FIVE = ("Dear Helen, thank you", "for reading my letter", "it was lovely to", "hear from you again", "Best wishes, Jane")
+
+
+def test_a_font_from_a_letter_knows_its_spacing_and_can_measure_it_again(client, tmp_path):
+    files = {"pdf": ("letter.pdf", _letter_pdf(tmp_path, FIVE), "application/pdf")}
+    r = client.post("/api/profiles/from-letter", data={"name": "Jo", "transcript": "\n".join(FIVE)}, files=files)
+    assert r.status_code == 200, r.text
+    fonts = {p["slug"]: p for p in client.get("/api/profiles").json()}
+    own = fonts["jo"]["spacing"]
+    assert 1 <= own["line_spacing"] <= 3 and "para_gap" not in own  # one paragraph: no gap to measure
+    assert fonts["jane"]["spacing"] == {}  # a font without a letter has no spacing of its own
+    again = client.post("/api/profiles/jane/spacing", files=files)
+    assert again.status_code == 200 and again.json() == own
+    assert {p["slug"]: p for p in client.get("/api/profiles").json()}["jane"]["spacing"] == own
+    short = {"pdf": ("letter.pdf", _letter_pdf(tmp_path), "application/pdf")}
+    assert client.post("/api/profiles/jane/spacing", files=short).status_code == 422  # three lines: too few
+    assert client.post("/api/profiles/jane/spacing", files={"pdf": ("x.pdf", b"not a pdf")}).status_code == 422
+
+
 def _write_with(client, slug):
     r = client.post("/api/write", json={"profile": slug, "text": "hello"}).json()
     return r["status"] == "done"

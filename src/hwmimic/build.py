@@ -4,10 +4,11 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from hwmimic.imaging import trim
+from hwmimic.imaging import drop_stray_marks, hand_reach, trim
 from hwmimic.intake.form_photo import extract_rows, rectify_form, remove_guides
 from hwmimic.intake.pdf import pdf_page_images
 from hwmimic.intake.segment import segment_lines
+from hwmimic.intake.spacing import measure_spacing
 from hwmimic.profile import Consent, StyleProfile
 
 MIN_FORM_ROWS = 6
@@ -23,17 +24,49 @@ def _set_consent(profile: StyleProfile, consent: Consent | None, evidence_src: P
 def profile_from_pdf(slug: str, name: str, pdf: Path, texts: list[str], exclude: list[int],
                      consent: Consent | None, root_dir: Path, overwrite: bool = False,
                      evidence_src: Path | None = None) -> StyleProfile:
-    crops = [c for page in pdf_page_images(pdf) for c in segment_lines(page)]
-    crops = [c for i, c in enumerate(crops) if i not in set(exclude)]
+    pages = [segment_lines(page) for page in pdf_page_images(pdf)]
+    crops = [c for i, c in enumerate(c for page in pages for c in page) if i not in set(exclude)]
     if len(crops) != len(texts):
         raise ValueError(f"{len(crops)} lines found but {len(texts)} transcripts given")
     profile = StyleProfile.create(slug, name, root_dir, overwrite)
-    for crop, text in zip(crops, texts):
-        profile.add_line(text, trim(crop.image))
+    cut = [trim(c.image) for c in crops]
+    reach = hand_reach(cut)
+    for image, text in zip(cut, texts):
+        profile.add_line(text, _cleaned(image, reach), original=image)
     _set_consent(profile, consent, evidence_src)
     profile.compute_metrics()
+    profile.set_spacing(measure_spacing(pages, set(exclude)))
     profile.save()
     return profile
+
+
+def _cleaned(image: np.ndarray, reach: tuple[float, float]) -> np.ndarray:
+    clean = drop_stray_marks(image, reach)
+    return image if clean is image else trim(clean)
+
+
+def clean_samples(profile: StyleProfile) -> int:
+    """Wipe other lines' writing from a font's samples and measure the font again. Each sample
+    is cleaned as first cut, so cleaning again changes nothing. Returns how many changed."""
+    first = [profile.original_image(s) for s in profile.lines]
+    reach = hand_reach([img for img, s in zip(first, profile.lines) if not s.excluded])
+    changed = 0
+    for sample, image in zip(profile.lines, first):
+        clean = _cleaned(image, reach)
+        if not np.array_equal(clean, profile.load_image(sample)):
+            profile.replace_image(sample, clean)
+            changed += 1
+    profile.compute_metrics()
+    profile.save()
+    return changed
+
+
+def spacing_from_pdf(profile: StyleProfile, pdf: Path, exclude: list[int] = ()) -> dict:
+    """Measure the writer's line spacing and paragraph gap again, from one of their letters."""
+    measured = measure_spacing([segment_lines(page) for page in pdf_page_images(pdf)], set(exclude))
+    profile.set_spacing(measured)
+    profile.save()
+    return measured
 
 
 def profile_from_form(slug: str, name: str, image_path: Path, prompts: list[str], consent: Consent | None,

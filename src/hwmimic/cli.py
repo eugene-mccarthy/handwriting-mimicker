@@ -5,7 +5,7 @@ from pathlib import Path
 
 import typer
 
-from hwmimic.build import profile_from_form, profile_from_pdf
+from hwmimic.build import clean_samples, profile_from_form, profile_from_pdf
 from hwmimic.config import data_dir
 from hwmimic.engine.generator import Generator, LineRequest, LineResult, score_references
 from hwmimic.export import to_pdf, to_png, to_svg
@@ -122,9 +122,23 @@ def score(slug: str):
     typer.echo(f"usable references: {len(p.usable_references())}/{len(p.lines)}")
 
 
+@app.command("clean-samples")
+def clean_samples_cmd(slugs: list[str] = typer.Argument(None, help="fonts to clean; all of them if none given")):
+    """Wipe other lines' writing from fonts' sample lines and measure each font again. Each
+    sample's first version is kept (in lines-original/), so cleaning again changes nothing."""
+    slugs = slugs or sorted(d.name for d in _profiles_root().glob("*") if (d / "profile.json").exists())
+    for slug in slugs:
+        p = _load_profile(slug)
+        changed = clean_samples(p)
+        small = p.metrics.get("undersized", [])
+        typer.echo(f"{slug}: {changed} of {len(p.lines)} samples cleaned; {len(small)} too small to copy from"
+                   + (f" ({' '.join(small)})" if small else ""))
+
+
 @app.command()
 def write(profile: str = typer.Option(...), text: str = typer.Option(...), out: Path = typer.Option(...),
-          box: str = typer.Option("120x40"), size: float = typer.Option(14.0), spacing: float = typer.Option(1.6),
+          box: str = typer.Option("120x40"), size: float = typer.Option(14.0),
+          spacing: float = typer.Option(None, help="line spacing; default: the font's own, from its letter, or 1.6"),
           pen: float = typer.Option(0.5), colour: str = typer.Option("#1a1a1a"), align: str = typer.Option("left"),
           seed: int = typer.Option(0), plain: bool = typer.Option(False, help="no natural tilt/drift"),
           allow_flagged: bool = typer.Option(False)):
@@ -143,8 +157,9 @@ def write(profile: str = typer.Option(...), text: str = typer.Option(...), out: 
     suffix = out.suffix.lower()
     if suffix not in (".svg", ".png", ".pdf"):
         raise typer.BadParameter("--out must end in .svg, .png or .pdf")
-    tb, st = TextBox(w, h, align=align), Style(size, spacing, pen, colour, natural=not plain)
     p = _load_profile(profile)
+    spacing = spacing if spacing is not None else p.spacing().get("line_spacing", 1.6)
+    tb, st = TextBox(w, h, align=align), Style(size, spacing, pen, colour, natural=not plain)
     try:
         block, results = write_text(p, text, tb, st, seed, make_engine(), make_reader(), allow_flagged)
     except FlaggedLines as e:

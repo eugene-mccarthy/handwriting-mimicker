@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field
 from pypdf import PdfReader, PdfWriter
 
 from hwmimic import cli
-from hwmimic.build import profile_from_form, profile_from_pdf
+from hwmimic.build import profile_from_form, profile_from_pdf, spacing_from_pdf
 from hwmimic.config import data_dir
 from hwmimic.engine.generator import Generator, LineRequest, score_references
 from hwmimic.export import to_pdf, to_pdf_pages, to_png, to_svg
@@ -579,7 +579,7 @@ def create_app(inline_jobs: bool = False) -> FastAPI:
             out.append({"slug": p.slug, "name": p.name, "lines": len(p.lines), "usable": len(refs),
                         "scored": any(s.score is not None for s in p.lines),
                         "ready": bool(refs) and bool(p.metrics.get("wpc64")),
-                        "sample_line": refs[0].id if refs else None})
+                        "sample_line": refs[0].id if refs else None, "spacing": p.spacing()})
         return out
 
     @app.get("/api/profiles/{slug}/lines/{line_id}.png")
@@ -648,6 +648,20 @@ def create_app(inline_jobs: bool = False) -> FastAPI:
             except (ValueError, OSError) as e:
                 raise HTTPException(422, str(e))
         return {"slug": p.slug, "lines": len(p.lines)}
+
+    @app.post("/api/profiles/{slug}/spacing")
+    async def measure_spacing(slug: str, pdf: UploadFile = File(...)):
+        """Measure a font's line spacing and paragraph gap from one of the writer's letters."""
+        p = _load(slug)
+        with tempfile.TemporaryDirectory() as td:
+            src = await _tmp(pdf, Path(td))
+            try:
+                measured = spacing_from_pdf(p, src)
+            except Exception as e:  # pypdfium2 raises its own error types for damaged or non-PDF files
+                raise HTTPException(422, f"Couldn't read that PDF ({e}).")
+        if "line_spacing" not in measured:
+            raise HTTPException(422, "That letter has too few lines of handwriting to measure the spacing from.")
+        return measured
 
     @app.post("/api/letter/lines")
     async def letter_lines(pdf: UploadFile = File(...)):

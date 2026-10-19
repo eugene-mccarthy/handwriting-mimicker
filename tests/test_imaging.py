@@ -54,3 +54,42 @@ def test_size_drift_is_one_for_an_even_line_and_grows_with_a_giant_word():
     assert size_drift(_words([60, 60, 60, 60])) < 1.1
     assert size_drift(_words([40, 40, 80, 40])) > 1.5
     assert size_drift(_words([60])) == 1.0  # one word: nothing to compare
+
+
+def _line_among_others(touching=False, above=False, tail=False, dot=False):
+    """A line of letter bodies with, as asked: a word of the line below joined to it by a
+    stroke, a word of the line above clear of it, a long tail of its own and a dot."""
+    from PIL import Image, ImageDraw, ImageFont
+    from hwmimic.imaging import letter_band
+    img = Image.new("L", (900, 420), 255)
+    d = ImageDraw.Draw(img)
+    font = ImageFont.load_default(size=60)
+    d.text((30, 150), "moon moon moon", fill=0, font=font)
+    top, bottom = letter_band(np.asarray(img))
+    body = bottom - top
+    if touching:
+        d.text((80, bottom + 2.2 * body), "neon", fill=0, font=font)
+        d.line([(100, top + body // 2), (100, bottom + 3.2 * body)], fill=0, width=4)
+    if above:
+        d.text((560, top - 3.4 * body), "nun", fill=0, font=font)
+    if tail:
+        d.line([(760, top + body // 2), (760, bottom + 1.6 * body)], fill=0, width=4)
+    if dot:
+        d.ellipse([(840, top - 1.5 * body), (846, top - 1.5 * body + 6)], fill=0)
+    return np.asarray(img), top, bottom
+
+
+def test_other_lines_writing_is_wiped_but_the_lines_own_tails_and_dots_stay():
+    from hwmimic.imaging import drop_stray_marks, hand_reach
+    clean, top, bottom = _line_among_others()
+    up, down = hand_reach([clean])
+    assert 0 < up < 0.8 and 0 < down < 0.8  # letter bodies only: they reach hardly at all
+    assert drop_stray_marks(clean, (0.8, 0.8)) is clean  # nothing to wipe
+    line, *_ = _line_among_others(touching=True, above=True, tail=True, dot=True)
+    out = drop_stray_marks(line, (0.8, 0.8))
+    reach = int(np.ceil(bottom + 0.8 * (bottom - top)))  # first row beyond the reach
+    assert not ink_mask(out)[reach:, 60:300].any()  # the word below, and the part of its stroke beyond the reach
+    assert ink_mask(out)[bottom:reach - 2, 98:103].all(axis=1).any()  # the stroke within the reach stays
+    assert not ink_mask(out)[:top, 540:700].any()  # the word above
+    assert np.array_equal(out[:, 720:], line[:, 720:])  # the long tail and the dot stay
+    assert np.array_equal(out[top:bottom], line[top:bottom])  # and every letter of the line
