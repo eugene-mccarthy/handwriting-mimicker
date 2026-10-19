@@ -26,6 +26,7 @@ from hwmimic import cli
 from hwmimic.build import profile_from_form, profile_from_pdf, spacing_from_pdf
 from hwmimic.config import data_dir
 from hwmimic.engine.generator import Generator, LineRequest, score_references
+from hwmimic.engine.readback import matches, needs_strict
 from hwmimic.export import to_pdf, to_pdf_pages, to_png, to_svg
 from hwmimic.form.layout import default_prompts
 from hwmimic.form.pdf import make_form_pdf
@@ -34,7 +35,8 @@ from hwmimic.intake.form_photo import FormNotFound
 from hwmimic.intake.pdf import page_images
 from hwmimic.intake.segment import segment_lines
 from hwmimic.layout import (FIT_SQUEEZE, Block, Style, TextBox, chars_for, chars_per_line, format_address,
-                            layout_block, layout_pages, line_width_mm, measured_ratio, wrap_paragraphs)
+                            layout_block, layout_pages, line_width_mm, measured_ratio, splice_word,
+                            word_spans, wrap_paragraphs)
 from hwmimic.profile import StyleProfile
 from hwmimic.web import recipients as rcp
 from hwmimic.web.jobs import Job, JobRunner
@@ -73,6 +75,10 @@ class Settings(BaseModel):
     def style(self) -> Style:
         return Style(self.size_pt, self.spacing, self.pen, self.colour, self.natural, self.para_gap, self.fill,
                      self.texture)
+
+
+class LineTextRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=300)
 
 
 class WriteRequest(BaseModel):
@@ -397,6 +403,69 @@ def create_app(inline_jobs: bool = False) -> FastAPI:
     def new_take(job_id: str, line: int):
         piece = _done(job_id)
         return _new_takes(piece, [_line_index(_load_meta(piece), line)]).public()
+
+    def _rewrite(piece: Job, i: int, word: int | None = None, text: str | None = None) -> Job:
+        """In the background: write one word of line `i` again and splice it into the line's
+        picked take (as a new take), or write the line again with new text (its old takes, of the
+        old text, go)."""
+        p = _load(_load_meta(piece)["profile"])
+
+        def run(job: Job) -> dict:
+            engine, reader = engine_reader()
+            gen = Generator(engine, reader)
+            if text is not None:
+                job.message = "Writing the line again"
+                (r,) = gen.generate_lines(p, [LineRequest(text)], random.randrange(2**31))
+                with takes_lock:
+                    takes, meta = _load_takes(piece)
+                    entry = meta["lines"][i]
+                    entry.update(text=text, takes=[_take(r)])
+                    takes[i] = [r.image]
+                    _pick(entry, 0)
+                    _save_takes(piece, takes, meta)
+                return {"piece": piece.id, "flagged": r.flagged}
+            takes, meta = _load_takes(piece)
+            entry = meta["lines"][i]
+            words = entry["text"].split()
+            job.message = f"Writing “{words[word]}” again"
+            (r,) = gen.generate_lines(p, [LineRequest(words[word])], random.randrange(2**31))
+            img = splice_word(takes[i][entry["take"]], word, len(words), r.image)
+            (read,) = reader.read([img])
+            take = {"recognized": read, "flagged": not matches(entry["text"], read, needs_strict(entry["text"]))}
+            with takes_lock:  # re-read: another take may have been picked meanwhile
+                takes, meta = _load_takes(piece)
+                takes[i].append(img)
+                meta["lines"][i]["takes"].append(take)
+                _pick(meta["lines"][i], len(takes[i]) - 1)
+                _save_takes(piece, takes, meta)
+            return {"piece": piece.id, "flagged": take["flagged"]}
+
+        return jobs.submit("take", run)
+
+    @app.post("/api/jobs/{job_id}/lines/{line}/words/{word}/new-take")
+    def new_word_take(job_id: str, line: int, word: int):
+        """Write one word of a line again, keeping the rest of the line as it is."""
+        piece = _done(job_id)
+        takes, meta = _load_takes(piece)
+        i = _line_index(meta, line)
+        words = meta["lines"][i]["text"].split()
+        if not 0 <= word < len(words):
+            raise HTTPException(404, "That word isn't in this line.")
+        try:
+            word_spans(takes[i][meta["lines"][i]["take"]], len(words))
+        except ValueError:
+            raise HTTPException(409, "The words in this line run together too much to pick one out. "
+                                     "Write a new take of the whole line instead.")
+        return _rewrite(piece, i, word=word).public()
+
+    @app.post("/api/jobs/{job_id}/lines/{line}/text")
+    def edit_line(job_id: str, line: int, req: LineTextRequest):
+        """Change one line's text and write just that line again."""
+        piece = _done(job_id)
+        text = " ".join(req.text.split())
+        if not text:
+            raise HTTPException(422, "Type the line's new text.")
+        return _rewrite(piece, _line_index(_load_meta(piece), line), text=text).public()
 
     @app.post("/api/jobs/{job_id}/lines/{line}/pick")
     def pick_take(job_id: str, line: int, req: PickRequest):

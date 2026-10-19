@@ -195,6 +195,49 @@ def join_segments(images: list[np.ndarray], gap_px: int) -> np.ndarray:
     return out
 
 
+def word_spans(img: np.ndarray, words: int) -> list[tuple[int, int]]:
+    """The columns (start, end) of each of a line's `words` words: the gaps between them are
+    the widest gaps in the ink. Fewer gaps than that and the words can't be told apart."""
+    cols = np.flatnonzero(ink_mask(img).any(0))
+    if not len(cols):
+        raise ValueError("the line has no ink")
+    gaps = np.flatnonzero(np.diff(cols) > 1)  # ink at cols[g], then a gap, then cols[g + 1]
+    if len(gaps) < words - 1:
+        raise ValueError(f"found {len(gaps) + 1} pieces of writing for {words} words")
+    cut = sorted(sorted(gaps, key=lambda g: cols[g + 1] - cols[g], reverse=True)[:words - 1])
+    starts = [int(cols[0])] + [int(cols[g + 1]) for g in cut]
+    ends = [int(cols[g]) + 1 for g in cut] + [int(cols[-1]) + 1]
+    return list(zip(starts, ends))
+
+
+def splice_word(line: np.ndarray, k: int, words: int, word: np.ndarray) -> np.ndarray:
+    """The line with its `k`th of `words` words replaced by `word` (written on its own): the
+    new word sized to the line's letters, on its baseline, with the line's own word spacing."""
+    spans = word_spans(line, words)
+    top, base = ink_band(line)
+    wt, wb = ink_band(word)
+    f = (base - top) / max(1, wb - wt)
+    if abs(f - 1) > 0.03:
+        word = np.asarray(Image.fromarray(word).resize((max(1, round(word.shape[1] * f)), max(1, round(word.shape[0] * f))),
+                                                       Image.BICUBIC))
+    cols = np.flatnonzero(ink_mask(word).any(0))
+    word = word[:, cols[0]:cols[-1] + 1] if len(cols) else word
+    word_base = ink_band(word)[1]
+    near = [spans[k][0] - spans[k - 1][1]] if k > 0 else []
+    near += [spans[k + 1][0] - spans[k][1]] if k + 1 < words else []
+    gap = round(float(np.mean(near))) if near else 0
+    pieces = ([(line[:, :spans[k - 1][1]], base)] if k > 0 else []) + [(word, word_base)]
+    pieces += [(line[:, spans[k + 1][0]:], base)] if k + 1 < words else []
+    above = max(b for _, b in pieces)
+    below = max(p.shape[0] - b for p, b in pieces)
+    out = np.full((above + below, sum(p.shape[1] for p, _ in pieces) + gap * (len(pieces) - 1)), 255, np.uint8)
+    x = 0
+    for p, b in pieces:
+        out[above - b:above - b + p.shape[0], x:x + p.shape[1]] = p
+        x += p.shape[1] + gap
+    return out
+
+
 def line_scale(img: np.ndarray, style: Style) -> float:
     """mm per pixel that brings this line's letter body to the style's size."""
     top, bottom = ink_band(img)

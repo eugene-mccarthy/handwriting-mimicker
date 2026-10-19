@@ -288,6 +288,15 @@ fieldset.paper, fieldset.margins { display: flex; flex-direction: column; gap: .
 .takebar .tb-verdict.bad { color: #fdba8c; }
 .takebar .tb-new { background: #fff; color: #15171c; font-weight: 700; padding: 0 .8rem; }
 .takebar .tb-new:hover:not(:disabled) { background: #e8edf7; }
+.takebar .tb-edit { padding: 0 .6rem; gap: .35rem; }
+.takebar .tb-words, .takebar .tb-text { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: .25rem; }
+.takebar .tb-text[hidden], .takebar .tb-words[hidden] { display: none; }
+.takebar .tb-label { color: #b8bfcc; margin-right: .25rem; }
+.takebar .tb-words button { min-width: 0; height: 30px; padding: 0 .5rem; border: 1px solid #4a505c; }
+.takebar .tb-words button.misread { border-color: #fdba8c; color: #fdba8c; }
+.takebar .tb-text input { flex: 1 1 22rem; min-width: 12rem; height: 34px; font: inherit; padding: 0 .5rem; border-radius: 7px;
+  border: 1px solid #4a505c; background: #fff; color: #15171c; }
+.takebar .tb-write { background: #fff; color: #15171c; font-weight: 700; padding: 0 .8rem; }
 
 @media (max-width: 1180px) {
   .pane.three { grid-template-columns: 320px minmax(0, 1fr); }

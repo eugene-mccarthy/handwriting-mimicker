@@ -216,3 +216,30 @@ def test_texture_roughens_the_edges_inside_the_box():
     assert not rough.overflow and rough.content_width() < 150
     again = layout_block(lines, TextBox(150, 30), Style(size_pt=14, natural=False, texture=1.0), 0)
     assert all(np.array_equal(a, b) for a, b in zip(rough.polygons, again.polygons))  # the same each time
+
+
+def _written(text, size=28, h=64):
+    from PIL import Image, ImageDraw, ImageFont
+    img = Image.new("L", (int(size * 0.6 * len(text)) + 20, h), 255)
+    ImageDraw.Draw(img).text((8, h // 2 - size // 2), text, fill=0, font=ImageFont.load_default(size=size))
+    return np.asarray(img)
+
+
+def test_one_word_of_a_line_is_replaced_at_the_lines_size():
+    import pytest
+    from hwmimic.imaging import ink_band
+    from hwmimic.layout import splice_word, word_spans
+    line = _written("one two three")
+    spans = word_spans(line, 3)
+    assert len(spans) == 3 and spans[0][1] < spans[1][0] < spans[1][1] < spans[2][0]
+    out = splice_word(line, 1, 3, _written("twin", size=56, h=128))  # written twice as big on its own
+    new = word_spans(out, 3)
+    body = lambda g: ink_band(g)[1] - ink_band(g)[0]  # noqa: E731
+    assert abs(body(out) - body(line)) <= 2  # the new word at the line's size
+    assert new[1][1] - new[1][0] < 1.6 * (spans[1][1] - spans[1][0])  # not twice as wide
+    dy = ink_band(out)[1] - ink_band(line)[1]  # the rest of the line untouched, on the same baseline
+    assert np.array_equal(out[dy:dy + line.shape[0], :spans[0][1]], line[:, :spans[0][1]])
+    bar = np.full((64, 300), 255, np.uint8)
+    bar[30:34, 10:290] = 0  # one unbroken stroke: no words to tell apart
+    with pytest.raises(ValueError):
+        word_spans(bar, 3)

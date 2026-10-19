@@ -573,3 +573,17 @@ def test_a_written_piece_carries_on_after_the_studio_restarts(client):
     assert r.status_code == 200 and r.json()["pages"][0]["svg"].startswith("<svg")
     assert client.get(f"/api/jobs/{jid}").json()["status"] == "done"
     assert client.get("/api/jobs/..%2F..%2Fx").status_code == 404
+
+
+def test_one_word_is_written_again_and_a_line_can_be_given_new_text(client):
+    jid = _write(client, "Dear Helen, thank you", box_w=180, box_h=40)
+    r = client.post(f"/api/jobs/{jid}/lines/0/words/1/new-take")
+    assert r.status_code == 200 and r.json()["status"] == "done", r.text
+    line = client.post(f"/api/jobs/{jid}/render", json={"box_w": 180, "box_h": 40}).json()["lines"][0]
+    assert len(line["takes"]) == 2 and line["take"] == 1 and line["text"] == "Dear Helen, thank you"
+    assert client.post(f"/api/jobs/{jid}/lines/0/words/9/new-take").status_code == 404
+    r = client.post(f"/api/jobs/{jid}/lines/0/text", json={"text": "Dear  Mary, thanks"})
+    assert r.status_code == 200 and r.json()["status"] == "done", r.text
+    line = client.post(f"/api/jobs/{jid}/render", json={"box_w": 180, "box_h": 40}).json()["lines"][0]
+    assert line["text"] == "Dear Mary, thanks" and len(line["takes"]) == 1 and not line["flagged"]
+    assert client.post(f"/api/jobs/{jid}/lines/0/text", json={"text": "   "}).status_code == 422

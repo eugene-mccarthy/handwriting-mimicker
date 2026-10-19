@@ -100,6 +100,13 @@ Thank you for taking the time to read my letter.</textarea>
               <button type="button" class="tb-next" aria-label="Next take" aria-keyshortcuts="ArrowRight"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>
               <span class="tb-verdict" role="status"></span>
               <button type="button" class="tb-new" aria-keyshortcuts="R"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/></svg><span>New take</span></button>
+              <button type="button" class="tb-edit" aria-keyshortcuts="E" title="Change this line's text and write just this line again (or double-click the line)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M14 6l4 4"/></svg><span>Edit text</span></button>
+              <div class="tb-words" role="group" aria-label="Write one word again"><span class="tb-label">Rewrite one word:</span></div>
+              <div class="tb-text" role="group" aria-label="Change the line's text" hidden>
+                <input class="tb-input" autocomplete="off" aria-label="The line's new text">
+                <button type="button" class="tb-write">Write line</button>
+                <button type="button" class="tb-cancel">Cancel</button>
+              </div>
             </div>
           </div>
         </div>

@@ -906,7 +906,7 @@ function showPiece(data, afterRetry = false) {
     <div class="actions bulk" hidden></div>
     <p class="warn overflow" hidden>A line runs outside the box. Make the writing area wider or the size smaller. If you make it wider, press <b>Write it</b> again so the text wraps to the new width.</p>
     <p class="fit-row"><button type="button" class="linkish fit" hidden></button></p>
-    <p class="hint">Click a line to see its takes. Keys: <kbd>↑</kbd> <kbd>↓</kbd> choose a line, <kbd>←</kbd> <kbd>→</kbd> flip between takes, <kbd>R</kbd> new take.</p>`;
+    <p class="hint">Click a line to see its takes. Keys: <kbd>↑</kbd> <kbd>↓</kbd> choose a line, <kbd>←</kbd> <kbd>→</kbd> flip between takes, <kbd>R</kbd> new take, <kbd>E</kbd> edit the line's text (or double-click it). Under a line, click a word to write just that word again.</p>`;
   $(".tally", box).textContent = bad
     ? `${plural(n, "line")}${pagesNote} · ${bad} ${bad === 1 ? "needs" : "need"} a look${afterRetry ? ", even with a new take" : ""}. ${bad === 1 ? "It has" : "They have"} an orange mark.`
     : `${plural(n, "line")}${pagesNote} · ${n === 1 ? "it reads" : "every line reads"} back correctly${afterRetry ? " now" : ""}.`;
@@ -956,8 +956,9 @@ function drawLines(data) {
 }
 
 function selectLine(i, focus = false) {
-  const n = lines.data ? lines.data.lines.length : 0;
+  const n = lines.data ? lines.data.lines.length : 0, was = lines.sel;
   lines.sel = i < 0 || !n ? -1 : Math.min(n - 1, i);
+  if (lines.sel !== was) $(".tb-text", bar).hidden = true;  // an edit belongs to its line
   for (const el of $$(".line", cv)) {
     const on = Number(el.dataset.i) === lines.sel;
     el.classList.toggle("sel", on);
@@ -978,7 +979,17 @@ function placeTakebar() {
   v.textContent = lines.busy ? "Writing a new take…" : verdict(l);
   v.className = `tb-verdict ${lines.busy ? "" : l.flagged ? "bad" : "ok"}`;
   $(".tb-prev", bar).disabled = $(".tb-next", bar).disabled = lines.busy || l.takes.length < 2;
-  $(".tb-new", bar).disabled = lines.busy;
+  $(".tb-new", bar).disabled = $(".tb-edit", bar).disabled = lines.busy;
+  // Each word, to write just that one again; the ones the checker read wrongly are marked.
+  const words = l.text.split(/\s+/).filter(Boolean), wrong = new Set(misread(l.text, l.recognized)[1].split(" "));
+  const row = $(".tb-words", bar);
+  row.hidden = words.length < 2 || !$(".tb-text", bar).hidden;
+  row.replaceChildren(row.firstElementChild, ...words.map((w, k) => {
+    const b = button(l.flagged && wrong.has(w) ? "misread" : "", w, () => rewrite(`words/${k}/new-take`, null, `Writing “${w}” again…`));
+    b.disabled = lines.busy;
+    b.title = `Write “${w}” again, keeping the rest of the line`;
+    return b;
+  }));
   const area = $(".area", page), stage = bar.parentElement, perMm = area.offsetHeight / d.box.h;
   const left = page.offsetLeft + area.offsetLeft, top = page.offsetTop + area.offsetTop;
   bar.style.left = `${left}px`;
@@ -996,6 +1007,54 @@ async function flipTake(step) {
     showPiece(await res.json());
   } catch (e) { $(".tb-verdict", bar).textContent = e.message; }
 }
+
+// Write part of the chosen line again, or the line with new text, then show the piece again.
+async function rewrite(path, body, message) {
+  const i = lines.sel;
+  if (i < 0 || lines.busy || !state.write) return;
+  lines.busy = true;
+  drawLines(lines.data);
+  $(".tb-verdict", bar).textContent = message;
+  try {
+    const opts = body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : { method: "POST" };
+    const job = await (await api(`/api/jobs/${state.write.job}/lines/${i}/${path}`, opts)).json();
+    await poll(job.id, j => { if (j.status === "queued") $(".tb-verdict", bar).textContent = "Waiting for the writer to finish another job…"; });
+    lines.busy = false;
+    await render("write");
+  } catch (e) {
+    lines.busy = false;
+    drawLines(lines.data);
+    $(".tb-verdict", bar).textContent = e.message;
+  }
+}
+
+// Change the chosen line's text: just that line is written again.
+// (Not a <form>: the takes bar sits inside the Write form, and forms can't nest.)
+const textForm = $(".tb-text", bar), textInput = $(".tb-input", bar);
+function editLine() {
+  const l = lines.data?.lines[lines.sel];
+  if (!l || lines.busy) return;
+  textForm.hidden = false;
+  textInput.value = l.text;
+  placeTakebar();
+  textInput.focus();
+  textInput.select();
+}
+function closeEdit() { textForm.hidden = true; placeTakebar(); }
+function writeEdit() {
+  const l = lines.data?.lines[lines.sel], text = textInput.value.trim();
+  textForm.hidden = true;
+  if (!l || !text || text === l.text) { placeTakebar(); return; }
+  rewrite("text", { text }, "Writing the line again…");
+}
+$(".tb-write", bar).addEventListener("click", writeEdit);
+$(".tb-cancel", bar).addEventListener("click", closeEdit);
+textInput.addEventListener("keydown", e => {
+  if (e.key === "Enter") { e.preventDefault(); writeEdit(); }  // not the Write form's own submit
+  else if (e.key === "Escape") { e.stopPropagation(); closeEdit(); }
+});
+$(".tb-edit", bar).addEventListener("click", editLine);
+cv.addEventListener("dblclick", e => { const el = e.target.closest(".line"); if (el) { selectLine(Number(el.dataset.i)); editLine(); } });
 
 async function newTake() {
   const i = lines.sel;
@@ -1019,11 +1078,12 @@ $(".tb-prev", bar).addEventListener("click", () => flipTake(-1));
 $(".tb-next", bar).addEventListener("click", () => flipTake(1));
 $(".tb-new", bar).addEventListener("click", newTake);
 cv.addEventListener("keydown", e => {
-  if (!lines.data || e.target.closest(".handle") || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (!lines.data || e.target.closest(".handle, .tb-text") || e.ctrlKey || e.metaKey || e.altKey) return;
   const k = e.key, chosen = lines.sel >= 0;
   if (k === "ArrowDown" || k === "ArrowUp") selectLine(chosen ? lines.sel + (k === "ArrowDown" ? 1 : -1) : 0, true);
   else if (chosen && (k === "ArrowLeft" || k === "ArrowRight")) flipTake(k === "ArrowRight" ? 1 : -1);
   else if (chosen && (k === "r" || k === "R")) newTake();
+  else if (chosen && (k === "e" || k === "E")) editLine();
   else if (chosen && k === "Escape") selectLine(-1);
   else return;
   e.preventDefault();
