@@ -49,6 +49,7 @@ function settingsFrom(form, extra = {}) {
     pen: num("pen", 0.5), colour: v("colour") ? v("colour").value : "#1f3a8a",
     align: v("align") ? v("align").value || "left" : "left", natural: v("natural") ? v("natural").checked : true,
     para_gap: num("para_gap", 0.5), fill: v("fill") ? v("fill").checked : true, texture: num("texture", 0.5),
+    legibility: num("legibility", 0), neatness: num("neatness", 0), variation: num("variation", 0),
     seed: num("seed", 0),
     page_w: v("page_w") ? num("page_w", null) : null, page_h: v("page_h") ? num("page_h", null) : null,
     margin_l: num("margin_l", 0), margin_t: num("margin_t", 0), ...extra,
@@ -56,7 +57,7 @@ function settingsFrom(form, extra = {}) {
 }
 
 // Restore a form's look settings from last time, and keep them up to date.
-const REMEMBERED = ["size_pt", "pen", "spacing", "para_gap", "fill", "texture", "colour", "align", "natural", "box_w", "box_h", "envelope", "mode", "template",
+const REMEMBERED = ["legibility", "neatness", "variation", "size_pt", "pen", "spacing", "para_gap", "fill", "texture", "colour", "align", "natural", "box_w", "box_h", "envelope", "mode", "template",
   "paper", "page_w", "page_h", "margin_t", "margin_r", "margin_b", "margin_l", "margins_same"];
 function remember(form, key) {
   for (const [n, val] of Object.entries(store.get(`look.${key}`, {}))) {
@@ -146,6 +147,7 @@ const ICON = {
 };
 const INKS = [["#1f3a8a", "Blue-black"], ["#2147c4", "Blue"], ["#1a1a1a", "Black"]];
 const SHOW = {
+  percent: v => Math.round(v * 100) + "%",
   pt: v => `${v} pt`, pen: v => (v < 0.3 ? "Fine" : v < 0.7 ? "Medium" : "Bold"), x: v => `${Number(v).toFixed(1)}×`,
   gap: v => (Number(v) === 0 ? "None" : `${Number(v).toFixed(1)} line${Number(v) === 1 ? "" : "s"}`),
   rough: v => (v < 0.1 ? "Smooth" : v < 0.4 ? "Light" : v < 0.75 ? "Medium" : "Rough"),
@@ -158,6 +160,23 @@ function lookTools({ size = 14, sizeRange = [8, 36], spacing = true, spacingClas
       `<div class="slide"><span class="glyph small" aria-hidden="true">A</span><input name="size_pt" type="range" min="${sizeRange[0]}" max="${sizeRange[1]}" step="0.5" value="${size}" aria-label="Writing size"><span class="glyph big" aria-hidden="true">A</span></div>`),
     tool("Pen", `<output data-for="pen" data-show="pen"></output>`,
       `<div class="slide">${ICON.thin}<input name="pen" type="range" min="0" max="1" step="0.05" value="0.5" aria-label="Pen thickness">${ICON.thick}</div>`),
+    `<div class="refinement">
+      <div class="refine-header"><strong>Refine handwriting</strong>
+        <button type="button" class="linkish compare-hand">Original</button>
+      </div>
+      ${[
+        ["legibility", "Legibility", "Bring out faint strokes and protect small loops."],
+        ["neatness", "Neatness", "Level the baseline and even out word gaps."],
+        ["variation", "Natural variation", "Vary letter height, rhythm and baseline within a line."],
+      ].map(([name, title, hint]) => tool(title, `<output data-for="${name}" data-show="percent"></output>`,
+        `<div class="slide"><input name="${name}" type="range" min="0" max="1" step="0.05" value="0"
+            aria-label="${title}" aria-description="${hint}"></div><small>${hint}</small>`)).join("")}
+      <div class="refine-actions">
+        <button type="button" class="chip" data-refine="0.65,0.45,0.35">Everyday</button>
+        <button type="button" class="chip" data-refine="0.8,0.85,0.15">Careful</button>
+        <button type="button" class="chip" data-refine="0.35,0.15,0.85">Relaxed</button>
+      </div>
+    </div>`,
     tool("Texture", `<output data-for="texture" data-show="rough"></output>`,
       `<div class="slide">${ICON.smooth}<input name="texture" type="range" min="0" max="1" step="0.05" value="0.5" aria-label="Roughness of the pen's edges">${ICON.rough}</div>`),
     spacing ? tool("Line spacing", `<output data-for="spacing" data-show="x"></output>
@@ -171,7 +190,7 @@ function lookTools({ size = 14, sizeRange = [8, 36], spacing = true, spacingClas
       <label class="swatch custom" title="Any other colour"><input name="colour" type="color" value="#1f3a8a" aria-label="Another ink colour"></label></div>`),
     align ? tool("Align", "", `<div class="seg">${["left", "centre", "right"].map(a =>
       `<label title="Align ${a}"><input type="radio" name="align" value="${a}"${a === "left" ? " checked" : ""} aria-label="Align ${a}">${ICON[a]}</label>`).join("")}</div>`) : "",
-    tool("Natural wobble", "", `<label class="switch" title="Each line tilts and drifts a little, as real handwriting does"><input name="natural" type="checkbox" checked aria-label="Natural wobble"><span aria-hidden="true"></span></label>`),
+    tool("Line tilt & drift", "", `<label class="switch" title="Each line tilts and drifts a little, as real handwriting does"><input name="natural" type="checkbox" checked aria-label="Line tilt and drift"><span aria-hidden="true"></span></label>`),
   ].join("");
 }
 
@@ -181,6 +200,34 @@ function bindLook(form) {
     const show = () => { o.value = SHOW[o.dataset.show](input.value); };
     input.addEventListener("input", show); show();
   });
+  const controls = ["legibility", "neatness", "variation"].map(name => form.elements[name]);
+  const compare = $(".compare-hand", form);
+  let restore = null;
+  function apply(values) {
+    controls.forEach((el, i) => {
+      el.value = values[i];
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    controls[0].dispatchEvent(new Event("change", { bubbles: true }));
+  }
+  // Compare by changing the actual settings, so export always matches the preview.
+  compare.addEventListener("click", () => {
+    if (restore) {
+      const previous = restore;
+      restore = null;
+      apply(previous);
+    } else if (controls.some(el => Number(el.value))) {
+      restore = controls.map(el => el.value);
+      apply([0, 0, 0]);
+    }
+    compare.textContent = restore ? "Restore" : "Original";
+  });
+  const resetCompare = () => { restore = null; compare.textContent = "Original"; };
+  controls.forEach(el => el.addEventListener("input", e => { if (e.isTrusted) resetCompare(); }));
+  $$("[data-refine]", form).forEach(b => b.addEventListener("click", () => {
+    resetCompare();
+    apply(b.dataset.refine.split(","));
+  }));
   const colour = form.elements.colour, swatches = $$(".swatch[data-colour]", form);
   const sync = () => {
     const c = colour.value.toLowerCase();
@@ -212,7 +259,7 @@ document.addEventListener("click", e => { const g = e.target.closest("[data-goto
 // ---------- which font ----------
 const profile = () => $("#profile").value;
 const ready = () => state.profiles.filter(p => p.ready);
-const syncBanner = () => { $("#no-fonts").hidden = ready().length > 0 || currentTab() === "fonts"; };
+const syncBanner = () => { $("#no-fonts").hidden = ready().length > 0 || ["fonts", "refine"].includes(currentTab()); };
 
 async function loadProfiles(select) {
   state.profiles = await (await api("/api/profiles")).json();
@@ -557,7 +604,10 @@ function placeOnEnvelope(env, data) {
 }
 
 async function render(kind) {
-  const data = await (await postJSON(`/api/jobs/${state[kind].job}/render`, settingsFrom(kinds[kind].form))).json();
+  const piece = state[kind], token = Symbol();
+  piece.latestRender = token;
+  const data = await (await postJSON(`/api/jobs/${piece.job}/render`, settingsFrom(kinds[kind].form))).json();
+  if (state[kind] !== piece || piece.latestRender !== token) return data;
   if (kind === "write") { showPiece(data); return data; }
   showSvg(kind, data);
   $(".overflow", kinds[kind].result)?.toggleAttribute("hidden", !data.overflow);
@@ -1417,6 +1467,52 @@ async function reopenLast() {
     if (p) await openPiece(p);
   } catch {}
 }
+
+// ---------- refine a scanned line without creating a profile ----------
+const rf = $("#refine-form");
+$(".look", rf).innerHTML = lookTools({ size: 16, spacing: false, align: false });
+for (const field of ["size_pt", "natural"]) rf.elements[field].closest(".tool").remove();
+rf.elements.texture.value = 0;
+rf.elements.pen.value = .3;
+remember(rf, "refine");
+bindLook(rf);
+const beforeLine = $(".scan-before", rf), afterLine = $(".scan-after", rf);
+const saveLine = $(".save-line", rf), varyLine = $(".vary-line", rf);
+let proofVersion = 0, proofTimer, proofSVG;
+function previewLine() {
+  const version = ++proofVersion, file = rf.elements.image.files[0];
+  clearTimeout(proofTimer);
+  saveLine.disabled = true;
+  varyLine.disabled = !file || !Number(rf.elements.variation.value);
+  afterLine.replaceChildren();
+  say(rf, file ? "Tracing the line…" : "");
+  if (!file) return;
+  proofTimer = setTimeout(async () => {
+    const body = new FormData();
+    body.set("image", file);
+    body.set("settings", JSON.stringify(settingsFrom(rf)));
+    try {
+      const svg = await (await api("/api/refine", { method: "POST", body })).text();
+      if (version !== proofVersion) return;
+      proofSVG = svg;
+      afterLine.innerHTML = svg;
+      saveLine.disabled = false;
+      say(rf, "");
+    } catch (e) { if (version === proofVersion) say(rf, e.message, true); }
+  }, 160);
+}
+rf.elements.image.addEventListener("change", () => {
+  const file = rf.elements.image.files[0];
+  if (beforeLine.src) URL.revokeObjectURL(beforeLine.src);
+  beforeLine.hidden = !file;
+  $(".empty-line", rf).hidden = !!file;
+  if (file) beforeLine.src = URL.createObjectURL(file);
+  rf.elements.seed.value = 0;
+  previewLine();
+});
+$(".look", rf).addEventListener("input", previewLine);
+varyLine.addEventListener("click", () => { rf.elements.seed.value = Number(rf.elements.seed.value) + 1; previewLine(); });
+saveLine.addEventListener("click", () => saveBlob(new Blob([proofSVG], { type: "image/svg+xml" }), "refined-line.svg"));
 
 // ---------- start ----------
 syncSource();

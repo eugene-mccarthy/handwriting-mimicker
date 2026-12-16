@@ -249,3 +249,16 @@ def test_clean_samples_command(tmp_path, monkeypatch):
     assert r.exit_code == 0, r.output
     assert "jane: 0 of 3 samples cleaned; 0 too small to copy from" in r.output
     assert runner.invoke(cli.app, ["clean-samples", "nope"]).exit_code == 1
+
+
+def test_write_with_refinements(tmp_path, monkeypatch):
+    _profile(tmp_path)
+    _patch(monkeypatch, tmp_path, ["Dear Helen,"] * 2)
+    out = tmp_path / "proof.svg"
+    args = ["write", "--profile", "jane", "--text", "Dear Helen,", "--out", str(out)]
+    assert runner.invoke(cli.app, args).exit_code == 0
+    before = out.read_bytes()
+    result = runner.invoke(cli.app, args + ["--legibility", ".7", "--neatness", ".8", "--variation", ".25"])
+    assert result.exit_code == 0, result.output
+    assert before != out.read_bytes()
+    assert runner.invoke(cli.app, args + ["--variation", "1.01"]).exit_code == 2

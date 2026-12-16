@@ -598,3 +598,57 @@ def test_written_pieces_are_listed_to_open_again(client):
     assert p["id"] == jid and p["profile"] == "jane" and p["text"] == "Dear Helen,\n\nThank you for reading"
     lines = [{"text": "Dear Helen,", "para": 0}, {"text": "Thank you", "para": 2}, {"text": "for reading", "para": 2}]
     assert piece_text(lines) == "Dear Helen,\n\nThank you for reading"  # a piece saved without its text
+
+
+def test_refinements_are_reversible_and_export_the_preview(client):
+    jid = _write(client, text="Dear Helen, thank you")
+    count = len(client.calls)
+    root = f"/api/jobs/{jid}"
+
+    def render(**options):
+        return client.post(root + "/render", json=options).json()["pages"][0]["svg"]
+
+    original = render()
+    options = dict(legibility=.65, neatness=.45, variation=.35)
+    preview = render(**options)
+    assert preview != original
+    assert render(legibility=0, neatness=0, variation=0) == original
+    assert client.post(root + "/export", json={"fmt": "svg", "settings": options}).text == preview
+    assert len(client.calls) == count
+    for name in options:
+        for value in (-.01, 1.01):
+            assert client.post(root + "/render", json={name: value}).status_code == 422
+
+
+def test_merge_varies_duplicate_greetings_reproducibly(client):
+    def trial(variation):
+        r = client.post("/api/merge", data={"profile": "jane", "mode": "letter", "limit": "2",
+                        "template": "Dear {{name}},", "settings": '{"natural":false,"texture":0,"variation":%s}' % variation},
+                        files={"recipients": ("r.csv", "name\nHelen\nHelen\n", "text/csv")}).json()
+        assert r["status"] == "done", r
+        return [p["svg"] for p in r["result"]["previews"]]
+
+    plain = trial(0)
+    assert plain[0] == plain[1]
+    varied = trial(1)
+    assert varied[0] != varied[1]
+    assert varied == trial(1)
+
+
+def test_refine_scan_without_models_or_saved_profile(client):
+    a = Image.new("RGBA", (400, 64), (0, 0, 0, 0))
+    ImageDraw.Draw(a).text((10, 8), "Dear Helen,", fill="navy", font=ImageFont.load_default(size=36))
+    buf = io.BytesIO()
+    a.save(buf, "PNG")
+    files = {"image": ("line.png", buf.getvalue(), "image/png")}
+    def proof(seed):
+        return client.post("/api/refine", files=files, data={"settings": '{"variation":0.8,"seed":%d}' % seed})
+    first = proof(1)
+    assert first.status_code == 200
+    assert ET.fromstring(first.text)[0].get("d")
+    assert first.text == proof(1).text != proof(2).text
+    assert not client.calls
+    assert client.post("/api/refine", files={"image": ("broken.png", b"not an image")}).status_code == 422
+    blank = io.BytesIO()
+    Image.new("L", (400, 64), 255).save(blank, "PNG")
+    assert client.post("/api/refine", files={"image": ("blank.png", blank.getvalue())}).status_code == 422

@@ -324,3 +324,16 @@ fieldset.paper, fieldset.margins { display: flex; flex-direction: column; gap: .
   .line.writing { animation: none; background: rgba(31, 58, 138, .16); }
   .bar.busy > i { animation: none; width: 100%; opacity: .5; }
 }
+
+.refinement { display: grid; gap: .75rem; padding: .85rem; border: 1px solid var(--line);
+  border-radius: 9px; background: #f7f9fc; font-size: .84rem; }
+.refine-header, .refine-actions { display: flex; gap: .35rem; justify-content: space-between; flex-wrap: wrap; }
+.refinement small { font-size: .76rem; line-height: 1.35; color: var(--muted); }
+.refinement .tool { gap: .08rem; }
+.refinement .slide input[type=range] { width: 100%; }
+.refinement .cap { justify-content: space-between; }
+.refinement button.chip { font-size: .76rem; padding: .22rem .5rem; }
+.toolbar .refinement { flex: 1 0 100%; grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr)); }
+.toolbar .refine-header, .toolbar .refine-actions { grid-column: 1 / -1; }
+.toolbar .refine-actions { justify-content: start; }
+.scan-before, .scan-after svg { display: block; margin: 1.5rem auto; width: 100%; height: auto; max-height: 200px; object-fit: contain; }

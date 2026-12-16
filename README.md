@@ -18,6 +18,27 @@ This opens http://127.0.0.1:8770 in the browser. Everything runs on this compute
 - **Write** and **Envelope**: write a note or a Royal Mail–formatted address in the chosen font. Drag the text box to size against millimetre rulers, adjust the look live, rewrite only the lines that fail the spelling check, and download PDF, SVG or PNG.
 - **Mail merge**: choose a recipients CSV and check the column matches, the first pieces and any problems. Try the first 3, then produce them all. **Stop** keeps the pieces already written.
 
+## Refining handwriting
+
+In **Refine scan**, choose a JPG or PNG cropped to one line on plain paper, under 12 megapixels. Try **Careful** first. Compare the uploaded line with the print version and check small loops, accents and punctuation. Adjust Pen if needed. Download SVG saves the current outlines with a transparent background. The tool reduces paper shadows and traces the line locally without loading either model or saving a profile. It cannot reconstruct missing letters. It expects a single line, not a whole page.
+
+The same three controls are in **Write**, **Envelope** and **Mail merge**. They act on the generated image after the spelling check. Changing them on a draft does not regenerate its text or modify the writer's samples. Review the finished artwork separately. Each tab remembers its settings in the browser.
+
+| Preset | Legibility | Neatness | Natural variation |
+| --- | --- | --- | --- |
+| Everyday | 65% | 45% | 35% |
+| Careful | 80% | 85% | 15% |
+| Relaxed | 35% | 15% | 85% |
+
+- **Legibility** lifts weak strokes and limits pen corrections that can erase fine detail or fill loops. It can also bring out noise.
+- **Neatness** estimates drift across several letters, evens out clear word gaps and reduces whole-line movement. Short lines may have too little ink for baseline estimation.
+- **Natural variation** changes local height, baseline and horizontal rhythm on the same outlines. This is independent of whole-line tilt, drift and pen texture. The same line, position, settings and seed reproduce the same shapes. Mailing rows use distinct seeds. Try another variation on a scan to change the seed.
+- **Original** zeros these three settings. **Restore** returns to the previous values until you edit them or reload. Scan cleanup and other pen settings still apply. Existing drafts start with the three controls off unless you have saved settings.
+
+The CLI accepts all three settings in the range 0 to 1. For example, with a profile named jane, run
+
+    uv run hwmimic write --profile jane --text "Dear Helen," --box 100x20 --legibility 0.8 --neatness 0.85 --variation 0.15 --out proof.svg
+
 ## Typical use (command line)
     uv run hwmimic form --name "Jane Doe" --out jane_form.pdf --local-words "Leigh-on-Sea, Chalkwell"
     uv run hwmimic profile-from-form jane --image jane_photo.jpg --name "Jane Doe"

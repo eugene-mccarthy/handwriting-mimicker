@@ -143,6 +143,9 @@ def write(profile: str = typer.Option(...), text: str = typer.Option(...), out: 
           spacing: float = typer.Option(None, help="line spacing; default: the font's own, from its letter, or 1.6"),
           pen: float = typer.Option(0.5), colour: str = typer.Option("#1a1a1a"), align: str = typer.Option("left"),
           seed: int = typer.Option(0), plain: bool = typer.Option(False, help="no natural tilt/drift"),
+          legibility: float = typer.Option(0., min=0, max=1, help="Strengthen weak strokes"),
+          neatness: float = typer.Option(0., min=0, max=1, help="Even out baselines and word gaps"),
+          variation: float = typer.Option(0., min=0, max=1, help="Vary local height, rhythm and baseline"),
           allow_flagged: bool = typer.Option(False)):
     """Write TEXT in the profile's handwriting to an SVG, PDF or PNG."""
     try:
@@ -161,7 +164,9 @@ def write(profile: str = typer.Option(...), text: str = typer.Option(...), out: 
         raise typer.BadParameter("--out must end in .svg, .png or .pdf")
     p = _load_profile(profile)
     spacing = spacing if spacing is not None else p.spacing().get("line_spacing", 1.6)
-    tb, st = TextBox(w, h, align=align), Style(size, spacing, pen, colour, natural=not plain)
+    tb = TextBox(w, h, align=align)
+    st = Style(size, spacing, pen, colour, natural=not plain, legibility=legibility,
+               neatness=neatness, variation=variation)
     try:
         block, results = write_text(p, text, tb, st, seed, make_engine(), make_reader(), allow_flagged)
     except FlaggedLines as e:

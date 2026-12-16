@@ -18,7 +18,7 @@ import numpy as np
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 from pydantic import BaseModel, Field
 from pypdf import PdfReader, PdfWriter
 
@@ -38,6 +38,7 @@ from hwmimic.layout import (FIT_SQUEEZE, Block, Style, TextBox, chars_for, chars
                             layout_block, layout_pages, line_width_mm, measured_ratio, splice_word,
                             word_spans, wrap_paragraphs)
 from hwmimic.profile import StyleProfile
+from hwmimic.render.refine import prepare_line
 from hwmimic.web import recipients as rcp
 from hwmimic.web.jobs import Job, JobRunner
 
@@ -61,6 +62,9 @@ class Settings(BaseModel):
     para_gap: float = Field(0.5, ge=0, le=3)
     fill: bool = True
     texture: float = Field(0.5, ge=0, le=1)
+    legibility: float = Field(0, ge=0, le=1)
+    neatness: float = Field(0, ge=0, le=1)
+    variation: float = Field(0, ge=0, le=1)
     seed: int = 0
     # The paper the box sits on, and where (mm from its left and top edges). Without a
     # paper the page is just the box.
@@ -74,7 +78,7 @@ class Settings(BaseModel):
 
     def style(self) -> Style:
         return Style(self.size_pt, self.spacing, self.pen, self.colour, self.natural, self.para_gap, self.fill,
-                     self.texture)
+                     self.texture, legibility=self.legibility, neatness=self.neatness, variation=self.variation)
 
 
 class LineTextRequest(BaseModel):
@@ -710,6 +714,31 @@ def create_app(inline_jobs: bool = False) -> FastAPI:
                         "ready": bool(refs) and bool(p.metrics.get("wpc64")),
                         "sample_line": refs[0].id if refs else None, "spacing": p.spacing()})
         return out
+
+    @app.post("/api/refine")
+    def refine_line(image: UploadFile = File(...), settings: str = Form("{}")):
+        """Preview a single sample without creating a profile or loading the models."""
+        try:
+            s = Settings.model_validate_json(settings)
+            with Image.open(image.file, formats=["PNG", "JPEG"]) as source:
+                if source.width * source.height > 12_000_000:
+                    raise ValueError("Crop the scan to one line under 12 megapixels.")
+                rgba = ImageOps.exif_transpose(source).convert("RGBA")
+                white = Image.new("RGB", rgba.size, "white")
+                white.paste(rgba, mask=rgba.getchannel("A"))
+                gray = prepare_line(np.asarray(white.convert("L")))
+        except (OSError, ValueError, Image.DecompressionBombError) as exc:
+            raise HTTPException(422, "Choose a JPG or PNG crop of one handwritten line." if isinstance(exc, OSError)
+                                else str(exc)) from exc
+        style = s.model_copy(update={"natural": False, "fill": False, "size_pt": 16}).style()
+        block = layout_block([gray], TextBox(10000, 1000), style, s.seed)
+        if not block.polygons:
+            raise HTTPException(422, "No visible strokes. Try a closer crop or a thicker pen.")
+        pts = np.concatenate(block.polygons)
+        offset = pts.min(0) - .6
+        width, height = pts.max(0) - offset + .6
+        tight = Block([p - offset for p in block.polygons], float(width), float(height), False)
+        return Response(to_svg(tight, s.colour), media_type="image/svg+xml")
 
     @app.get("/api/profiles/{slug}/lines/{line_id}.png")
     def line_image(slug: str, line_id: str):

@@ -11,6 +11,7 @@ from PIL import Image
 from skimage.morphology import skeletonize
 
 from hwmimic.imaging import ink_band, ink_mask
+from hwmimic.render.refine import finish, strengthen
 from hwmimic.render.vector import pen_level, roughen, trace_outlines
 
 PT_MM = 25.4 / 72
@@ -58,6 +59,9 @@ class Style:
     para_gap: float = 0.0  # extra space between paragraphs, in lines
     fill: bool = False  # stretch every line but a paragraph's last to the box's width
     texture: float = 0.0  # roughness of the pen's edges, 0 (smooth) to 1
+    legibility: float = 0.0
+    neatness: float = 0.0
+    variation: float = 0.0
 
 
 @dataclass
@@ -256,6 +260,7 @@ def line_width_mm(img: np.ndarray, style: Style) -> float:
     """Drawn width of one generated line at this style, without tracing its outlines.
     Counts columns as dark as the pen's contour level, plus a pixel each side for the
     blur that tracing applies; tilt changes the width by well under 1%."""
+    img = strengthen(img, style.legibility)
     cols = np.flatnonzero((img < 255 * (1 - pen_level(style.pen))).any(0))
     return float(cols[-1] - cols[0] + 3) * line_scale(img, style) if len(cols) else 0.0
 
@@ -276,7 +281,7 @@ def word_gaps(img: np.ndarray, level: float, body_px: float) -> list[tuple[int, 
 
 
 def fill_line(polys: list[np.ndarray], img: np.ndarray, level: float, scale: float, width_mm: float,
-              body_px: float) -> list[np.ndarray]:
+              body_px: float, source: list[np.ndarray] | None = None) -> list[np.ndarray]:
     """Stretch a line's outlines (in pixels) towards `width_mm`: first its letters, a little,
     then the gaps between its words."""
     lo = min(p[:, 0].min() for p in polys)
@@ -294,10 +299,11 @@ def fill_line(polys: list[np.ndarray], img: np.ndarray, level: float, scale: flo
         shift += [total, total + grow * (b - a) * k]
         total = shift[-1]
     out = []
-    for p in polys:
+    # Look up whitespace in the original coordinates, before local shifts.
+    for p, raw in zip(polys, source if source is not None else polys):
         x = lo + (p[:, 0] - lo) * k
         if gaps:
-            x = x + np.interp(p[:, 0], knots, shift)
+            x = x + np.interp(raw[:, 0], knots, shift)
         out.append(np.stack([x, p[:, 1]], 1))
     return out
 
@@ -344,6 +350,8 @@ def layout_pages(lines: list[np.ndarray], box: TextBox, style: Style, seed: int,
     bmm = body_mm(style.size_pt)
     step = style.size_pt * PT_MM * style.line_spacing
     level = pen_level(style.pen)
+    if style.legibility:
+        lines = [strengthen(img, style.legibility) for img in lines]
     scales = [line_scale(img, style) for img in lines]
     strokes = [stroke_px(img, level) * k for img, k in zip(lines, scales)]  # in mm
     target = pen_mm(style)
@@ -355,10 +363,12 @@ def layout_pages(lines: list[np.ndarray], box: TextBox, style: Style, seed: int,
     for i, (img, scale, stroke) in enumerate(zip(lines, scales, strokes)):
         top_px, bottom = ink_band(img)
         widen = float(np.clip((target - stroke) / scale, -MAX_WIDEN_PX, MAX_WIDEN_PX)) if stroke else 0.0
+        # Limit erosion of fine strokes and filling of small loops.
+        widen *= 1 - .7 * style.legibility
         ca, sa = 1.0, 0.0
         if style.natural:
-            angle = math.radians(rng.uniform(-0.6, 0.6))
-            dy = rng.uniform(-0.1, 0.1) * bmm
+            angle = math.radians(rng.uniform(-0.6, 0.6)) * (1 - .85 * style.neatness)
+            dy = rng.uniform(-0.1, 0.1) * bmm * (1 - .85 * style.neatness)
             ca, sa = math.cos(angle), math.sin(angle)
         else:
             dy = 0.0
@@ -368,8 +378,13 @@ def layout_pages(lines: list[np.ndarray], box: TextBox, style: Style, seed: int,
         if not traced:
             baseline += step
             continue
+        source = traced
+        if style.neatness or style.variation:
+            body = max(1, bottom - top_px)
+            gaps = word_gaps(img, level, body) if style.neatness else []
+            traced = finish(traced, img, bottom, body, gaps, style.neatness, style.variation, seed, i)
         if fill and i + 1 < len(lines) and paras[i + 1] == paras[i]:
-            traced = fill_line(traced, img, level, scale, box.width_mm - FILL_MARGIN, bottom - top_px)
+            traced = fill_line(traced, img, level, scale, box.width_mm - FILL_MARGIN, bottom - top_px, source)
         line_polys = []
         for poly in traced:
             p = (poly - [0, bottom]) * scale  # origin: line baseline
@@ -391,7 +406,7 @@ def layout_pages(lines: list[np.ndarray], box: TextBox, style: Style, seed: int,
         else:
             x0 = 0.0
             if style.natural:  # a little drift from the margin, never past the box's edge
-                x0 += min(rng.uniform(0, 0.6), max(0.0, box.width_mm - width))
+                x0 += min(rng.uniform(0, 0.6) * (1 - .85 * style.neatness), max(0.0, box.width_mm - width))
         if prev is not None and paras[i] != prev:  # a new paragraph: a gap, and a line for each blank one
             baseline += step * (style.para_gap + paras[i] - prev - 1)
         if paginate and pages[-1]["polys"] and baseline + dy + max(p[:, 1].max() for p in line_polys) > box.height_mm:

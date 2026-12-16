@@ -15,6 +15,7 @@
     <button class="tab" role="tab" id="tab-write" data-tab="write" aria-controls="pane-write">Write</button>
     <button class="tab" role="tab" id="tab-envelope" data-tab="envelope" aria-controls="pane-envelope">Envelope</button>
     <button class="tab" role="tab" id="tab-merge" data-tab="merge" aria-controls="pane-merge">Mail merge</button>
+    <button class="tab" role="tab" id="tab-refine" data-tab="refine" aria-controls="pane-refine">Refine scan</button>
     <button class="tab" role="tab" id="tab-fonts" data-tab="fonts" aria-controls="pane-fonts">Fonts</button>
   </nav>
   <label class="who">Font
@@ -234,6 +235,36 @@ Thank you for your support.</textarea>
   </section>
 
   <!-- FONTS -->
+  <section class="pane" id="pane-refine" role="tabpanel" aria-labelledby="tab-refine" hidden>
+    <form class="pane-form" id="refine-form">
+      <div class="controls">
+        <h2>Refine a scan</h2>
+        <label>One tightly cropped line on plain paper
+          <input type="file" name="image" accept="image/png,image/jpeg">
+        </label>
+        <p class="hint">Try a word or greeting directly from the page. No writer profile is needed. The original stays unchanged.</p>
+        <div class="look stacked"></div>
+        <input name="seed" type="hidden" value="0">
+      </div>
+      <div class="desk">
+        <div class="sheet slim">
+          <h2>Uploaded line</h2>
+          <img class="scan-before" alt="Original handwriting" hidden>
+          <p class="hint empty-line">Choose a JPG or PNG to compare the scan with the print version.</p>
+        </div>
+        <div class="sheet slim">
+          <h2>Print version</h2>
+          <div class="scan-after"></div>
+          <p class="msg" role="status"></p>
+          <div class="actions">
+            <button type="button" class="primary save-line" disabled>Download SVG</button>
+            <button type="button" class="ghost vary-line" disabled>Try another variation</button>
+          </div>
+          <p class="hint">Paper shadows are reduced before tracing. Check punctuation and fine details before printing. This tool does not read or rewrite the words.</p>
+        </div>
+      </div>
+    </form>
+  </section>
   <section class="pane" id="pane-fonts" role="tabpanel" aria-labelledby="tab-fonts" hidden>
     <div class="controls">
       <h2>Your handwriting fonts</h2>
